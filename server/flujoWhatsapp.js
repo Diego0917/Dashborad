@@ -1,5 +1,16 @@
 const crypto = require('crypto');
 const whatsappApiDefecto = require('./whatsappApi');
+const unifiAccessDefecto = require('./unifiAccess');
+const eventosRostroDefecto = require('./eventosRostro');
+
+const serviciosUnifiDefecto = {
+  obtenerConfiguracionUnifi: unifiAccessDefecto.obtenerConfiguracionUnifi,
+  dividirNombreCompleto: unifiAccessDefecto.dividirNombreCompleto,
+  crearVisitanteUnifi: unifiAccessDefecto.crearVisitanteUnifi,
+  eliminarVisitanteUnifi: unifiAccessDefecto.eliminarVisitanteUnifi,
+  generarQrVisitanteUnifi: unifiAccessDefecto.generarQrVisitanteUnifi,
+  guardarVisitaConQrEnBd: eventosRostroDefecto.guardarVisitaConQrEnBd,
+};
 
 const ESTADOS_ACTIVOS_VISITANTE = [
   'ESPERANDO_ANFITRION',
@@ -63,7 +74,7 @@ const buscarEmpleadoPorTelefono = async (pool, telefono) => {
   if (ult10.length < 7) return null;
 
   const [filas] = await pool.query(
-    `SELECT cedula, nombre_completo, telefono
+    `SELECT cedula, nombre_completo, telefono, eps, arl
      FROM personas
      WHERE id_rol = 2
        AND telefono IS NOT NULL
@@ -80,13 +91,111 @@ const enviarMenuAnfitrion = async (empleado, telefonoRemitente, clienteWa) => {
   await clienteWa.enviarBotonesWhatsapp(
     telefonoRemitente,
     `¡Hola ${primerNombre}! 👋\n` +
-      'Como empleado anfitrión de Lira Seguridad puedes generar un enlace de invitación preaprobado para reenviar a tu invitado.\n\n' +
+      'Como empleado de Lira Seguridad puedes generar tu propio código QR de ingreso o crear una invitación preaprobada.\n\n' +
       '¿Qué deseas hacer?',
     [
-      { id: 'invitar_visitante', title: 'Visitante' },
-      { id: 'invitar_proveedor', title: 'Proveedor' },
-      { id: 'modo_visitante', title: 'Modo Visitante' },
+      { id: 'qr_empleado', title: '🎫 Mi código QR' },
+      { id: 'invitar_visitante', title: '📅 Visitante' },
+      { id: 'invitar_proveedor', title: '🚚 Proveedor' },
     ]
+  );
+};
+
+const generarYEnviarQrEmpleado = async (
+  pool,
+  { empleado, telefonoRemitente },
+  clienteWa,
+  serviciosUnifi = serviciosUnifiDefecto
+) => {
+  const configUnifi = serviciosUnifi.obtenerConfiguracionUnifi();
+  const puertasSeleccionadas = configUnifi.puertasVisitante || [];
+  if (puertasSeleccionadas.length < 2) {
+    await clienteWa.enviarTextoWhatsapp(
+      telefonoRemitente,
+      '⚠️ No hay suficientes puertas configuradas en el servidor (UNIFI_PUERTAS_VISITANTE) para emitir tu código QR.'
+    );
+    return;
+  }
+
+  const duracionVigencia = Math.max(
+    Number(process.env.WHATSAPP_EMPLEADO_QR_VENTANA_SEGUNDOS) || 43200,
+    300
+  );
+  // 0 = accesos ilimitados durante toda la ventana de tiempo (por defecto 12 horas)
+  const limiteUsos =
+    process.env.WHATSAPP_EMPLEADO_QR_MAX_USOS !== undefined &&
+    process.env.WHATSAPP_EMPLEADO_QR_MAX_USOS !== ''
+      ? Math.max(Number(process.env.WHATSAPP_EMPLEADO_QR_MAX_USOS) || 0, 0)
+      : 0;
+  const motivoRegistro = 'Ingreso de empleado (QR WhatsApp)';
+  const { nombres, apellidos } = serviciosUnifi.dividirNombreCompleto(empleado.nombre_completo);
+  const telefonoLimpio =
+    String(empleado.telefono || '').trim() ||
+    whatsappApiDefecto.normalizarUltimos10Digitos(telefonoRemitente);
+
+  await clienteWa.enviarTextoWhatsapp(
+    telefonoRemitente,
+    '⏳ Generando tu código QR de ingreso en UniFi Access...'
+  );
+
+  let visitanteUnifi;
+  let qrGenerado;
+  try {
+    visitanteUnifi = await serviciosUnifi.crearVisitanteUnifi({
+      nombres,
+      apellidos,
+      motivo: motivoRegistro,
+      telefono: telefonoLimpio,
+      doorIds: puertasSeleccionadas,
+      ventanaSegundos: duracionVigencia,
+    });
+
+    try {
+      qrGenerado = await serviciosUnifi.generarQrVisitanteUnifi(visitanteUnifi.visitorId);
+      await serviciosUnifi.guardarVisitaConQrEnBd(pool, {
+        datosPersona: {
+          cedula: empleado.cedula,
+          nombre_completo: empleado.nombre_completo,
+          telefono: telefonoLimpio,
+          eps: empleado.eps || null,
+          arl: empleado.arl || null,
+          id_rol: 2,
+        },
+        motivo: motivoRegistro,
+        visitanteUnifi,
+        limiteUsos,
+        qrBase64: qrGenerado.base64DataUrl,
+      });
+    } catch (errorPosterior) {
+      await serviciosUnifi.eliminarVisitanteUnifi(visitanteUnifi.visitorId, true).catch(() => {});
+      throw errorPosterior;
+    }
+  } catch (errorQr) {
+    console.error('[WhatsApp Bot] Error generando QR para empleado:', errorQr.message);
+    await clienteWa.enviarTextoWhatsapp(
+      telefonoRemitente,
+      `❌ No se pudo generar tu código QR en este momento: ${errorQr.message}`
+    );
+    return;
+  }
+
+  const horaFin = new Date(Number(visitanteUnifi.finTimestamp) * 1000).toLocaleTimeString('es-CO', {
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+  const horasVigencia = Math.max(Math.round(duracionVigencia / 3600), 1);
+  const detalleAccesos =
+    limiteUsos === 0 ? `${horasVigencia}h · accesos ilimitados` : `${limiteUsos} accesos`;
+  const avisoSimulado = visitanteUnifi.simulado
+    ? '\n⚠️ Modo prueba: UniFi no respondió, este QR es simulado y no abre puertas.'
+    : '';
+
+  await clienteWa.enviarImagenQrWhatsapp(
+    telefonoRemitente,
+    qrGenerado.bufferPng,
+    `🎫 Código QR de ingreso — ${empleado.nombre_completo}\n` +
+      `⏰ Válido hasta: ${horaFin} (${detalleAccesos})\n` +
+      `Presenta este código frente al lector de entrada.${avisoSimulado}`
   );
 };
 
@@ -137,7 +246,8 @@ const notificarAnfitrionSolicitud = async (pool, solicitud, motivo, clienteWa) =
 const manejarRespuestaInteractiva = async (
   pool,
   { telefonoRemitente, nombreRemitente, replyId },
-  clienteWa
+  clienteWa,
+  serviciosUnifi = serviciosUnifiDefecto
 ) => {
   const data = String(replyId || '').trim();
 
@@ -300,7 +410,33 @@ const manejarRespuestaInteractiva = async (
     return;
   }
 
-  // 3) Empleado eligiendo tipo de invitación en el Flujo Anfitrión
+  // 3) Empleado solicitando su propio código QR de ingreso
+  if (data === 'qr_empleado') {
+    const empleado = await buscarEmpleadoPorTelefono(pool, telefonoRemitente);
+    if (!empleado) {
+      await clienteWa.enviarTextoWhatsapp(
+        telefonoRemitente,
+        'Esta opción es exclusiva para empleados registrados. Escribe "Hola" para solicitar una visita.'
+      );
+      return;
+    }
+
+    await pool.query(
+      `UPDATE solicitudes_visita_whatsapp
+       SET estado = 'EXPIRADA'
+       WHERE telefono_anfitrion = ? AND origen = 'ANFITRION' AND estado IN (?, ?)`,
+      [telefonoRemitente, ...ESTADOS_BORRADOR_ANFITRION]
+    );
+    await generarYEnviarQrEmpleado(
+      pool,
+      { empleado, telefonoRemitente },
+      clienteWa,
+      serviciosUnifi
+    );
+    return;
+  }
+
+  // 4) Empleado eligiendo tipo de invitación en el Flujo Anfitrión
   if (data === 'invitar_visitante' || data === 'invitar_proveedor') {
     const empleado = await buscarEmpleadoPorTelefono(pool, telefonoRemitente);
     if (!empleado) {
@@ -375,7 +511,8 @@ const manejarRespuestaInteractiva = async (
 const manejarFlujoAnfitrionTexto = async (
   pool,
   { empleado, telefonoRemitente, textoLimpio },
-  clienteWa
+  clienteWa,
+  serviciosUnifi = serviciosUnifiDefecto
 ) => {
   const [borradores] = await pool.query(
     `SELECT *
@@ -387,6 +524,17 @@ const manejarFlujoAnfitrionTexto = async (
      LIMIT 1`,
     [telefonoRemitente, ...ESTADOS_BORRADOR_ANFITRION]
   );
+
+  // Atajo directo: si el empleado escribe "qr" o "mi qr" (fuera de un borrador activo), genera su QR al instante
+  if (borradores.length === 0 && /^\/?(mi\s+)?qr$/i.test(textoLimpio)) {
+    await generarYEnviarQrEmpleado(
+      pool,
+      { empleado, telefonoRemitente },
+      clienteWa,
+      serviciosUnifi
+    );
+    return;
+  }
 
   const esComandoMenuExplicito = /^\/?(start|menu|menú)$/i.test(textoLimpio);
   const esSaludoOInvitar = /^\/?(start|hola|inicio|menu|menú|invitar|visita|buenas|buenos\s+dias|buenas\s+tardes|buenas\s+noches)$/i.test(
@@ -476,7 +624,8 @@ const manejarFlujoAnfitrionTexto = async (
 const manejarMensajeTexto = async (
   pool,
   { telefonoRemitente, nombreRemitente, texto },
-  clienteWa
+  clienteWa,
+  serviciosUnifi = serviciosUnifiDefecto
 ) => {
   const textoLimpio = String(texto || '').trim();
   const nombrePerfil = nombreRemitente || 'Visitante';
@@ -544,7 +693,8 @@ const manejarMensajeTexto = async (
       await manejarFlujoAnfitrionTexto(
         pool,
         { empleado, telefonoRemitente, textoLimpio },
-        clienteWa
+        clienteWa,
+        serviciosUnifi
       );
       return;
     }
@@ -699,7 +849,8 @@ const manejarMensajeTexto = async (
 const procesarWebhookWhatsapp = async (
   pool,
   payload,
-  clienteWa = whatsappApiDefecto
+  clienteWa = whatsappApiDefecto,
+  serviciosUnifi = serviciosUnifiDefecto
 ) => {
   if (!payload || typeof payload !== 'object' || !Array.isArray(payload.entry)) {
     return;
@@ -744,7 +895,8 @@ const procesarWebhookWhatsapp = async (
               await manejarRespuestaInteractiva(
                 pool,
                 { telefonoRemitente, nombreRemitente, replyId },
-                clienteWa
+                clienteWa,
+                serviciosUnifi
               );
             }
           } else if (mensaje.type === 'text') {
@@ -753,7 +905,8 @@ const procesarWebhookWhatsapp = async (
               await manejarMensajeTexto(
                 pool,
                 { telefonoRemitente, nombreRemitente, texto },
-                clienteWa
+                clienteWa,
+                serviciosUnifi
               );
             }
           } else if (mensaje.type === 'button') {
@@ -763,7 +916,8 @@ const procesarWebhookWhatsapp = async (
               await manejarRespuestaInteractiva(
                 pool,
                 { telefonoRemitente, nombreRemitente, replyId },
-                clienteWa
+                clienteWa,
+                serviciosUnifi
               );
             }
           }

@@ -1148,7 +1148,12 @@ aplicacion.delete('/api/visitas/:idRegistro/qr', verificarTokenJwt, async (solic
     }
 
     const [filas] = await poolBaseDatos.query(
-      'SELECT id_qr, unifi_visitor_id, estado FROM accesos_qr WHERE id_registro = ? LIMIT 1',
+      `SELECT accesos_qr.id_qr, accesos_qr.unifi_visitor_id, accesos_qr.estado, personas.id_rol
+       FROM accesos_qr
+       INNER JOIN registros_ingreso ON accesos_qr.id_registro = registros_ingreso.id_registro
+       INNER JOIN personas ON registros_ingreso.cedula = personas.cedula
+       WHERE accesos_qr.id_registro = ?
+       LIMIT 1`,
       [idRegistro]
     );
 
@@ -1157,6 +1162,11 @@ aplicacion.delete('/api/visitas/:idRegistro/qr', verificarTokenJwt, async (solic
     }
 
     const qrActual = filas[0];
+    if (Number(qrActual.id_rol) === 2) {
+      return respuesta.status(403).json({
+        error: 'Los códigos QR de empleados no pueden ser cancelados ni revocados manualmente.',
+      });
+    }
     if (qrActual.unifi_visitor_id) {
       await eliminarVisitanteUnifi(qrActual.unifi_visitor_id, true).catch((err) => {
         console.warn(

@@ -54,6 +54,8 @@ const crearEntornoMock = () => {
       enviados.push({ tipo: 'buttons', to, text, buttons }),
     enviarListaWhatsapp: async (to, text, buttonText, sectionTitle, rows) =>
       enviados.push({ tipo: 'list', to, text, buttonText, sectionTitle, rows }),
+    enviarImagenQrWhatsapp: async (to, bufferPng, caption) =>
+      enviados.push({ tipo: 'image', to, bufferLen: bufferPng.length, caption }),
     marcarMensajeLeidoWhatsapp: async () => null,
   };
 
@@ -357,9 +359,9 @@ test('flujo anfitrión (empleado): saludo -> botones -> invitar proveedor -> enl
   const msgMenu = enviados[enviados.length - 1];
   assert.equal(msgMenu.tipo, 'buttons');
   assert.equal(msgMenu.buttons.length, 3);
-  assert.equal(msgMenu.buttons[0].id, 'invitar_visitante');
-  assert.equal(msgMenu.buttons[1].id, 'invitar_proveedor');
-  assert.equal(msgMenu.buttons[2].id, 'modo_visitante');
+  assert.equal(msgMenu.buttons[0].id, 'qr_empleado');
+  assert.equal(msgMenu.buttons[1].id, 'invitar_visitante');
+  assert.equal(msgMenu.buttons[2].id, 'invitar_proveedor');
 
   // 2) Empleado elige "Proveedor"
   await procesarWebhookWhatsapp(
@@ -452,4 +454,65 @@ test('empleado puede elegir Modo Visitante y buscar otro anfitrión', async () =
   assert.equal(solicitudes[0].estado, 'ESPERANDO_MOTIVO');
   assert.equal(solicitudes[0].nombre_anfitrion, 'Carlos Gómez');
   assert.match(enviados[enviados.length - 1].text, /Carlos Gómez/);
+});
+
+test('empleado genera su propio código QR de ingreso al pulsar qr_empleado', async () => {
+  limpiarCacheMensajesProcesados();
+  const { enviados, clienteMock, poolMock } = crearEntornoMock();
+
+  let guardadoBd = null;
+  let ventanaRecibida = null;
+  const serviciosUnifiMock = {
+    obtenerConfiguracionUnifi: () => ({
+      puertasVisitante: ['puerta-1', 'puerta-2'],
+      maxAccesos: 6,
+    }),
+    dividirNombreCompleto: (n) => ({ nombres: n.split(' ')[0], apellidos: n.split(' ')[1] || '.' }),
+    crearVisitanteUnifi: async ({ ventanaSegundos }) => {
+      ventanaRecibida = ventanaSegundos;
+      return {
+        visitorId: 'vis-emp-01',
+        puertasAsignadas: ['puerta-1', 'puerta-2'],
+        inicioTimestamp: Math.floor(Date.now() / 1000),
+        finTimestamp: Math.floor(Date.now() / 1000) + ventanaSegundos,
+        simulado: false,
+      };
+    },
+    eliminarVisitanteUnifi: async () => {},
+    generarQrVisitanteUnifi: async () => ({
+      bufferPng: Buffer.from([137, 80, 78, 71]),
+      base64DataUrl: 'data:image/png;base64,iVBORw==',
+    }),
+    guardarVisitaConQrEnBd: async (_pool, datos) => {
+      guardadoBd = datos;
+      return { idRegistro: 99, idQr: 55 };
+    },
+  };
+
+  await procesarWebhookWhatsapp(
+    poolMock,
+    crearPayloadMensaje({
+      from: '573001112222',
+      nombre: 'Carlos Pérez',
+      id: 'wamid.qremp.1',
+      type: 'interactive',
+      interactive: {
+        type: 'button_reply',
+        button_reply: { id: 'qr_empleado', title: '🎫 Mi código QR' },
+      },
+    }),
+    clienteMock,
+    serviciosUnifiMock
+  );
+
+  assert.ok(guardadoBd);
+  assert.equal(guardadoBd.datosPersona.cedula, '101');
+  assert.equal(guardadoBd.datosPersona.id_rol, 2);
+  assert.equal(guardadoBd.limiteUsos, 0);
+  assert.equal(ventanaRecibida, 43200);
+  const msgImagen = enviados.find((m) => m.tipo === 'image');
+  assert.ok(msgImagen);
+  assert.equal(msgImagen.to, '573001112222');
+  assert.match(msgImagen.caption, /Carlos Pérez/);
+  assert.match(msgImagen.caption, /12h · accesos ilimitados/);
 });

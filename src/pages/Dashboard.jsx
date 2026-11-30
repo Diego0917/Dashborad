@@ -1195,7 +1195,9 @@ const Dashboard = () => {
 
                 <div className="modal-footer" style={{ gap: '0.75rem' }}>
                   {Boolean(visitaDetalleModal.id_qr) &&
-                    visitaDetalleModal.estado_qr === 'ACTIVO' && (
+                    visitaDetalleModal.estado_qr === 'ACTIVO' &&
+                    visitaDetalleModal.rol !== 'Empleado' &&
+                    Number(visitaDetalleModal.id_rol) !== 2 && (
                       <button
                         type="button"
                         className="logout-button"
