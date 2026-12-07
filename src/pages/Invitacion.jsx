@@ -5,6 +5,7 @@ import {
   registrarIngresoConQr,
   enviarQrVisitaCorreo,
 } from '../api/unifiApi';
+import TarjetaPaseQr from '../components/TarjetaPaseQr';
 import './Dashboard.css';
 
 // Puertas opcionales desde variable de entorno del frontend; si no se define, el backend usa UNIFI_PUERTAS_VISITANTE
@@ -350,15 +351,18 @@ const Invitacion = () => {
                   </div>
                 )}
 
-                {qrGenerado.qr_base64 && (
-                  <div className="invitacion-qr-img-container">
-                    <img
-                      src={qrGenerado.qr_base64}
-                      alt={`Código QR de ${qrGenerado.nombre_completo}`}
-                      className={`invitacion-qr-img${esQrSimulado ? ' invitacion-qr-img--simulado' : ''}`}
-                    />
-                  </div>
-                )}
+                <TarjetaPaseQr
+                  qrBase64={qrGenerado.qr_base64}
+                  nombreCompleto={qrGenerado.nombre_completo}
+                  cedula={qrGenerado.cedula}
+                  rol={formulario.id_rol}
+                  anfitrion="Lira Seguridad"
+                  motivo={qrGenerado.motivo}
+                  telefono={formulario.telefono}
+                  inicioTimestamp={qrGenerado.inicio_timestamp}
+                  finTimestamp={qrGenerado.fin_timestamp}
+                  simulado={esQrSimulado}
+                />
 
                 <div className="modal-body" style={{ width: '100%', padding: 0 }}>
                   <div className="modal-detail-item">
@@ -367,47 +371,6 @@ const Invitacion = () => {
                       {esQrSimulado
                         ? '⚠️ Modo de prueba local (Sin conexión a la consola UniFi Access — este QR no abrirá ninguna puerta física)'
                         : `✅ QR Oficial de UniFi Access (ID: ${qrGenerado.unifi_visitor_id}) — Listo para lector G3 Reader Pro`}
-                    </p>
-                  </div>
-                  <div className="modal-detail-item">
-                    <span className="modal-detail-label">Persona registrada</span>
-                    <p className="modal-detail-value">
-                      {qrGenerado.nombre_completo} (C.C. {qrGenerado.cedula})
-                    </p>
-                  </div>
-                  <div className="modal-detail-item">
-                    <span className="modal-detail-label">Motivo de la visita</span>
-                    <p className="modal-detail-value">{qrGenerado.motivo}</p>
-                  </div>
-                  <div className="modal-detail-item">
-                    <span className="modal-detail-label">Vigencia configurada del QR</span>
-                    <p className="modal-detail-value">
-                      {Number(qrGenerado.max_usos) === 0 ? (
-                        <>
-                          Solo por Tiempo de vida (Sin límite de usos) · Vence a las{' '}
-                          {new Date(Number(qrGenerado.fin_timestamp) * 1000).toLocaleTimeString(
-                            'es-CO',
-                            { hour: '2-digit', minute: '2-digit' }
-                          )}
-                        </>
-                      ) : qrGenerado.modo_activacion === 'usos' ? (
-                        <>
-                          Solo por Cantidad de usos ({qrGenerado.usos_actuales} de{' '}
-                          {qrGenerado.max_usos}{' '}
-                          {Number(qrGenerado.max_usos) === 1 ? 'uso configurado' : 'usos configurados'}
-                          )
-                        </>
-                      ) : (
-                        <>
-                          {qrGenerado.usos_actuales} de {qrGenerado.max_usos}{' '}
-                          {Number(qrGenerado.max_usos) === 1 ? 'uso configurado' : 'usos configurados'}{' '}
-                          · Vence a las{' '}
-                          {new Date(Number(qrGenerado.fin_timestamp) * 1000).toLocaleTimeString(
-                            'es-CO',
-                            { hour: '2-digit', minute: '2-digit' }
-                          )}
-                        </>
-                      )}
                     </p>
                   </div>
                 </div>
@@ -429,16 +392,6 @@ const Invitacion = () => {
                       {enviandoCorreo ? 'Enviando...' : 'Enviar al Correo'}
                     </button>
                   </div>
-                )}
-
-                {qrGenerado.qr_base64 && !esQrSimulado && (
-                  <a
-                    href={qrGenerado.qr_base64}
-                    download={`qr_ingreso_${qrGenerado.cedula}.png`}
-                    className="download-qr-button"
-                  >
-                    Descargar Código QR (PNG)
-                  </a>
                 )}
               </div>
             )}

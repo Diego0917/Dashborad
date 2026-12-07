@@ -12,6 +12,7 @@ const {
   esVisitanteSimulado,
   dividirNombreCompleto,
   crearVisitanteUnifi,
+  obtenerVisitanteUnifi,
   eliminarVisitanteUnifi,
   listarPuertasUnifi,
   generarQrVisitanteUnifi,
@@ -35,15 +36,17 @@ const {
 } = require('./eventosRostro');
 const { inicializarBaseDatosConReintentos } = require('./migraciones');
 const { crearLimitadorLogin } = require('./limitadorLogin');
-const { procesarWebhookWhatsapp } = require('./flujoWhatsapp');
+const {
+  procesarWebhookWhatsapp,
+  resolverTelefonoAnfitrion,
+  notificarAnfitrionSolicitudFormulario,
+  emitirQrDesdeSolicitud,
+} = require('./flujoWhatsapp');
 const {
   whatsappConfigurado,
   obtenerVerifyTokenWhatsapp,
-  normalizarUltimos10Digitos,
   normalizarTelefonoWhatsapp,
-  enviarTextoWhatsapp,
-  enviarImagenQrWhatsapp,
-  enviarPlantillaWhatsapp,
+  normalizarUltimos10Digitos,
   verificarFirmaMeta,
 } = require('./whatsappApi');
 
@@ -334,6 +337,7 @@ aplicacion.get('/api/visitas', verificarTokenJwt, async (solicitud, respuesta) =
         personas.telefono,
         personas.eps,
         personas.arl,
+        personas.rh,
         registros_ingreso.motivo,
         registros_ingreso.fecha_ingreso,
         registros_ingreso.hora_ingreso,
@@ -1308,8 +1312,53 @@ const procesarCicloMonitoreoQr = async () => {
           console.log(lineaLog);
         }
 
+        // Si aún no hay lecturas de puerta (usos_actuales === 0), verificar si el visitante hizo check-in en el Kiosko UniFi
+        let checkInKioskoDetectado = false;
+        if (totalAccesosConcedidos === 0 && Number(qr.usos_actuales) === 0) {
+          try {
+            const visitanteUnifi = await obtenerVisitanteUnifi(qr.unifi_visitor_id);
+            const estadoUnifi = String(visitanteUnifi?.status || '').toUpperCase();
+            const checkInAt = Number(visitanteUnifi?.check_in_at) || 0;
+            if (estadoUnifi === 'VISITING' || checkInAt > 0) {
+              checkInKioskoDetectado = true;
+              const fechaCheckIn = checkInAt > 0 ? new Date(checkInAt * 1000) : new Date();
+              const horaCheckIn = fechaCheckIn.toTimeString().slice(0, 8);
+              const movimientoKiosko = JSON.stringify([
+                {
+                  tipo: 'ENTRADA',
+                  hora: horaCheckIn,
+                  puerta: 'Kiosko Recepción (Check-in)',
+                },
+              ]);
+
+              await poolBaseDatos.query(
+                `UPDATE registros_ingreso
+                 SET fecha_ingreso = COALESCE(fecha_ingreso, CURRENT_DATE),
+                     hora_ingreso = COALESCE(hora_ingreso, ?),
+                     total_entradas = GREATEST(COALESCE(total_entradas, 0), 1),
+                     movimientos_json = CASE
+                       WHEN movimientos_json IS NULL OR TRIM(movimientos_json) = '' OR movimientos_json = '[]'
+                       THEN ?
+                       ELSE movimientos_json
+                     END
+                 WHERE id_registro = ?`,
+                [horaCheckIn, movimientoKiosko, qr.id_registro]
+              );
+              await poolBaseDatos.query(
+                'UPDATE accesos_qr SET usos_actuales = GREATEST(usos_actuales, 1) WHERE id_qr = ?',
+                [qr.id_qr]
+              );
+              console.log(
+                `[Monitor QR] Check-in en Kiosko UniFi detectado (${horaCheckIn}) para visitante ${qr.unifi_visitor_id}. Estado actualizado a En el edificio.`
+              );
+            }
+          } catch {
+            // Si la consola no responde momentáneamente, reintentará en el siguiente ciclo
+          }
+        }
+
         // Si la cámara UniFi detectó el primer acceso (Entrada) y aún no tenía hora_ingreso, registrarla ahora
-        if (totalAccesosConcedidos >= 1 && Number(qr.usos_actuales) === 0) {
+        if (!checkInKioskoDetectado && totalAccesosConcedidos >= 1 && Number(qr.usos_actuales) === 0) {
           await poolBaseDatos.query(
             `UPDATE registros_ingreso
              SET fecha_ingreso = CURRENT_DATE,
@@ -1360,12 +1409,34 @@ const procesarCicloMonitoreoQr = async () => {
 
         // Si tuvo una lectura de salida en la Puerta Principal antes de agotar todos los usos
         if (huboSalidaPuertaPrincipal) {
+          const horaSalidaActual = new Date().toTimeString().slice(0, 8);
+          const [filasRegSalida] = await poolBaseDatos.query(
+            'SELECT movimientos_json FROM registros_ingreso WHERE id_registro = ? LIMIT 1',
+            [qr.id_registro]
+          );
+          let movsActualizados = null;
+          if (filasRegSalida.length > 0 && filasRegSalida[0].movimientos_json) {
+            try {
+              const listaMovs = JSON.parse(filasRegSalida[0].movimientos_json);
+              if (Array.isArray(listaMovs)) {
+                listaMovs.push({
+                  tipo: 'SALIDA',
+                  hora: horaSalidaActual,
+                  puerta: obtenerConfiguracionUnifi().puertaPrincipalNombre || 'Puerta Principal',
+                });
+                movsActualizados = JSON.stringify(listaMovs);
+              }
+            } catch {
+              movsActualizados = null;
+            }
+          }
           await poolBaseDatos.query(
             `UPDATE registros_ingreso
-             SET hora_salida = CURRENT_TIME,
-                 total_salidas = total_salidas + 1
+             SET hora_salida = ?,
+                 total_salidas = total_salidas + 1,
+                 movimientos_json = COALESCE(?, movimientos_json)
              WHERE id_registro = ? AND hora_salida IS NULL`,
-            [qr.id_registro]
+            [horaSalidaActual, movsActualizados, qr.id_registro]
           );
         }
 
@@ -1425,6 +1496,220 @@ const procesarCicloMonitoreoQr = async () => {
   }
 };
 
+// ── LISTADO DE EMPLEADOS Y CRUD DE DIRECCIONES / ÁREAS (Panel de administración en Dashboard) ──
+
+aplicacion.get('/api/empleados', verificarTokenJwt, async (_solicitud, respuesta) => {
+  try {
+    const [filas] = await poolBaseDatos.query(
+      `SELECT cedula, nombre_completo, telefono
+       FROM personas
+       WHERE id_rol = 2
+       ORDER BY nombre_completo ASC`
+    );
+    return respuesta.json(filas);
+  } catch (errorEmpleados) {
+    console.error('Error al listar empleados:', errorEmpleados);
+    return respuesta.status(500).json({ error: 'Error al consultar la lista de empleados.' });
+  }
+});
+
+const resolverResponsablesDesdeCedulas = async (cedulasRaw) => {
+  const cedulasLimpias = Array.isArray(cedulasRaw)
+    ? Array.from(new Set(cedulasRaw.map((c) => String(c || '').trim()).filter(Boolean)))
+    : [];
+  if (cedulasLimpias.length === 0) return [];
+  const placeholders = cedulasLimpias.map(() => '?').join(', ');
+  const [filas] = await poolBaseDatos.query(
+    `SELECT cedula, nombre_completo, telefono
+     FROM personas
+     WHERE id_rol = 2 AND cedula IN (${placeholders})
+     ORDER BY nombre_completo ASC`,
+    cedulasLimpias
+  );
+  return filas;
+};
+
+aplicacion.get('/api/direcciones', verificarTokenJwt, async (_solicitud, respuesta) => {
+  try {
+    const [filas] = await poolBaseDatos.query(
+      `SELECT id_direccion, nombre_direccion, responsable_nombre, telefono_aprobacion, activa, creado_en
+       FROM direcciones
+       ORDER BY nombre_direccion ASC`
+    );
+    const [filasResp] = await poolBaseDatos.query(
+      `SELECT dr.id_direccion, p.cedula, p.nombre_completo, p.telefono
+       FROM direccion_responsables dr
+       INNER JOIN personas p ON dr.cedula = p.cedula
+       ORDER BY p.nombre_completo ASC`
+    );
+
+    const mapaResp = new Map();
+    for (const r of filasResp) {
+      const lista = mapaResp.get(r.id_direccion) || [];
+      lista.push({
+        cedula: r.cedula,
+        nombre_completo: r.nombre_completo,
+        telefono: r.telefono || null,
+      });
+      mapaResp.set(r.id_direccion, lista);
+    }
+
+    const resultado = filas.map((dir) => ({
+      ...dir,
+      responsables: mapaResp.get(dir.id_direccion) || [],
+    }));
+    return respuesta.json(resultado);
+  } catch (errorListar) {
+    console.error('Error al listar direcciones:', errorListar);
+    return respuesta.status(500).json({ error: 'Error al consultar las direcciones/áreas.' });
+  }
+});
+
+aplicacion.post('/api/direcciones', verificarTokenJwt, async (solicitud, respuesta) => {
+  try {
+    const {
+      nombre_direccion = '',
+      responsable_nombre = '',
+      responsables_cedulas = [],
+      telefono_aprobacion = '',
+      activa = 1,
+    } = solicitud.body || {};
+
+    const nombreLimpio = String(nombre_direccion).trim();
+    const telefonoLimpio = String(telefono_aprobacion).trim() || null;
+    const activaValor = activa === false || Number(activa) === 0 ? 0 : 1;
+
+    if (!nombreLimpio) {
+      return respuesta.status(400).json({ error: 'El nombre de la dirección/área es obligatorio.' });
+    }
+
+    const responsables = await resolverResponsablesDesdeCedulas(responsables_cedulas);
+    const responsableResumen =
+      responsables.length > 0
+        ? responsables.map((r) => r.nombre_completo).join(', ').slice(0, 255)
+        : String(responsable_nombre).trim().slice(0, 255) || null;
+
+    const [res] = await poolBaseDatos.query(
+      `INSERT INTO direcciones (nombre_direccion, responsable_nombre, telefono_aprobacion, activa)
+       VALUES (?, ?, ?, ?)`,
+      [nombreLimpio, responsableResumen, telefonoLimpio, activaValor]
+    );
+
+    const idNueva = res.insertId;
+    for (const r of responsables) {
+      await poolBaseDatos.query(
+        'INSERT IGNORE INTO direccion_responsables (id_direccion, cedula) VALUES (?, ?)',
+        [idNueva, r.cedula]
+      );
+    }
+
+    return respuesta.status(201).json({
+      id_direccion: idNueva,
+      nombre_direccion: nombreLimpio,
+      responsable_nombre: responsableResumen,
+      telefono_aprobacion: telefonoLimpio,
+      activa: activaValor,
+      responsables,
+    });
+  } catch (errorCrear) {
+    if (errorCrear?.code === 'ER_DUP_ENTRY') {
+      return respuesta.status(409).json({ error: 'Ya existe una dirección/área con ese nombre.' });
+    }
+    console.error('Error al crear dirección:', errorCrear);
+    return respuesta.status(500).json({ error: 'Error al crear la dirección/área.' });
+  }
+});
+
+aplicacion.put('/api/direcciones/:id', verificarTokenJwt, async (solicitud, respuesta) => {
+  try {
+    const idDireccion = Number(solicitud.params.id);
+    if (!Number.isInteger(idDireccion) || idDireccion <= 0) {
+      return respuesta.status(400).json({ error: 'Identificador de dirección inválido.' });
+    }
+
+    const {
+      nombre_direccion = '',
+      responsable_nombre = '',
+      responsables_cedulas = [],
+      telefono_aprobacion = '',
+      activa = 1,
+    } = solicitud.body || {};
+
+    const nombreLimpio = String(nombre_direccion).trim();
+    const telefonoLimpio = String(telefono_aprobacion).trim() || null;
+    const activaValor = activa === false || Number(activa) === 0 ? 0 : 1;
+
+    if (!nombreLimpio) {
+      return respuesta.status(400).json({ error: 'El nombre de la dirección/área es obligatorio.' });
+    }
+
+    const responsables = await resolverResponsablesDesdeCedulas(responsables_cedulas);
+    const responsableResumen =
+      responsables.length > 0
+        ? responsables.map((r) => r.nombre_completo).join(', ').slice(0, 255)
+        : String(responsable_nombre).trim().slice(0, 255) || null;
+
+    const [res] = await poolBaseDatos.query(
+      `UPDATE direcciones
+       SET nombre_direccion = ?, responsable_nombre = ?, telefono_aprobacion = ?, activa = ?
+       WHERE id_direccion = ?`,
+      [nombreLimpio, responsableResumen, telefonoLimpio, activaValor, idDireccion]
+    );
+
+    if (res.affectedRows === 0) {
+      return respuesta.status(404).json({ error: 'Dirección/área no encontrada.' });
+    }
+
+    await poolBaseDatos.query('DELETE FROM direccion_responsables WHERE id_direccion = ?', [
+      idDireccion,
+    ]);
+    for (const r of responsables) {
+      await poolBaseDatos.query(
+        'INSERT IGNORE INTO direccion_responsables (id_direccion, cedula) VALUES (?, ?)',
+        [idDireccion, r.cedula]
+      );
+    }
+
+    return respuesta.json({
+      id_direccion: idDireccion,
+      nombre_direccion: nombreLimpio,
+      responsable_nombre: responsableResumen,
+      telefono_aprobacion: telefonoLimpio,
+      activa: activaValor,
+      responsables,
+    });
+  } catch (errorActualizar) {
+    if (errorActualizar?.code === 'ER_DUP_ENTRY') {
+      return respuesta.status(409).json({ error: 'Ya existe otra dirección/área con ese nombre.' });
+    }
+    console.error('Error al actualizar dirección:', errorActualizar);
+    return respuesta.status(500).json({ error: 'Error al actualizar la dirección/área.' });
+  }
+});
+
+aplicacion.delete('/api/direcciones/:id', verificarTokenJwt, async (solicitud, respuesta) => {
+  try {
+    const idDireccion = Number(solicitud.params.id);
+    if (!Number.isInteger(idDireccion) || idDireccion <= 0) {
+      return respuesta.status(400).json({ error: 'Identificador de dirección inválido.' });
+    }
+
+    const [res] = await poolBaseDatos.query(
+      'DELETE FROM direcciones WHERE id_direccion = ?',
+      [idDireccion]
+    );
+
+    if (res.affectedRows === 0) {
+      return respuesta.status(404).json({ error: 'Dirección/área no encontrada.' });
+    }
+
+    return respuesta.json({ mensaje: 'Dirección/área eliminada correctamente.' });
+  } catch (errorEliminar) {
+    console.error('Error al eliminar dirección:', errorEliminar);
+    return respuesta.status(500).json({ error: 'Error al eliminar la dirección/área.' });
+  }
+});
+
 // ── WEBHOOK DE META WHATSAPP CLOUD API ──
 
 aplicacion.get('/api/whatsapp/webhook', (solicitud, respuesta) => {
@@ -1473,8 +1758,8 @@ aplicacion.get('/api/invitaciones-publicas/:token', async (solicitud, respuesta)
     }
 
     const [filas] = await poolBaseDatos.query(
-      `SELECT id_solicitud, origen, rol_invitado, estado, nombre_anfitrion, motivo,
-              nombre_whatsapp_visitante, telefono_visitante,
+      `SELECT id_solicitud, origen, rol_invitado, estado, id_direccion, cedula_anfitrion, nombre_anfitrion, motivo,
+              nombre_whatsapp_visitante, telefono_visitante, id_registro,
               token_expira_en, (token_expira_en IS NOT NULL AND token_expira_en < NOW()) AS expirado
        FROM solicitudes_visita_whatsapp
        WHERE token_formulario = ?
@@ -1487,29 +1772,110 @@ aplicacion.get('/api/invitaciones-publicas/:token', async (solicitud, respuesta)
     }
 
     const sol = filas[0];
+
     if (sol.estado === 'COMPLETADA') {
+      if (sol.id_registro) {
+        const [filasQr] = await poolBaseDatos.query(
+          `SELECT
+            accesos_qr.id_qr,
+            accesos_qr.id_registro,
+            accesos_qr.max_usos,
+            accesos_qr.inicio_timestamp,
+            accesos_qr.fin_timestamp,
+            accesos_qr.estado AS estado_qr,
+            accesos_qr.qr_base64,
+            personas.cedula,
+            personas.nombre_completo,
+            registros_ingreso.motivo
+           FROM accesos_qr
+           INNER JOIN registros_ingreso ON accesos_qr.id_registro = registros_ingreso.id_registro
+           INNER JOIN personas ON registros_ingreso.cedula = personas.cedula
+           WHERE accesos_qr.id_registro = ?
+           LIMIT 1`,
+          [sol.id_registro]
+        );
+        if (filasQr.length > 0 && filasQr[0].estado_qr === 'ACTIVO') {
+          const qr = filasQr[0];
+          return respuesta.json({
+            estado: 'COMPLETADA',
+            origen: sol.origen || 'VISITANTE',
+            nombre_anfitrion: sol.nombre_anfitrion,
+            motivo: sol.motivo || qr.motivo,
+            qr: {
+              id_registro: qr.id_registro,
+              id_qr: qr.id_qr,
+              cedula: qr.cedula,
+              nombre_completo: qr.nombre_completo,
+              motivo: sol.motivo || qr.motivo,
+              inicio_timestamp: qr.inicio_timestamp,
+              fin_timestamp: qr.fin_timestamp,
+              max_usos: qr.max_usos,
+              qr_base64: qr.qr_base64,
+              whatsapp: { enviado: sol.origen === 'VISITANTE' },
+            },
+          });
+        }
+      }
       return respuesta.status(410).json({
         error: 'Este enlace ya fue utilizado y el código QR ya fue generado.',
       });
     }
-    if (sol.estado !== 'APROBADA' || Number(sol.expirado) === 1) {
+
+    if (sol.estado === 'RECHAZADA') {
+      return respuesta.json({
+        estado: 'RECHAZADA',
+        origen: sol.origen || 'VISITANTE',
+        nombre_anfitrion: sol.nombre_anfitrion || 'el anfitrión',
+      });
+    }
+
+    if (sol.estado === 'PENDIENTE_APROBACION') {
+      return respuesta.json({
+        estado: 'PENDIENTE_APROBACION',
+        origen: sol.origen || 'VISITANTE',
+        nombre_anfitrion: sol.nombre_anfitrion || 'el anfitrión',
+        motivo: sol.motivo || '',
+      });
+    }
+
+    const estadosFormularioPermitidos = new Set(['ESPERANDO_FORMULARIO', 'APROBADA']);
+    if (!estadosFormularioPermitidos.has(sol.estado) || Number(sol.expirado) === 1) {
       return respuesta.status(410).json({
         error: 'Este enlace de invitación ha expirado. Solicita uno nuevo por WhatsApp.',
       });
     }
 
+    const [direcciones] = await poolBaseDatos.query(
+      `SELECT id_direccion, nombre_direccion, responsable_nombre
+       FROM direcciones
+       WHERE activa = 1
+       ORDER BY nombre_direccion ASC`
+    );
+
+    const [empleados] = await poolBaseDatos.query(
+      `SELECT cedula, nombre_completo
+       FROM personas
+       WHERE id_rol = 2
+       ORDER BY nombre_completo ASC`
+    );
+
     const origen = sol.origen || 'VISITANTE';
     const telefonoSugerido = normalizarUltimos10Digitos(sol.telefono_visitante || '');
 
     return respuesta.json({
+      estado: sol.estado,
       origen,
       rol_invitado: Number(sol.rol_invitado) === 3 ? 3 : 1,
       requiere_datos_contacto: origen === 'ANFITRION' || !telefonoSugerido,
-      nombre_anfitrion: sol.nombre_anfitrion,
-      motivo: sol.motivo,
+      id_direccion: sol.id_direccion || '',
+      cedula_anfitrion: sol.cedula_anfitrion || '',
+      nombre_anfitrion: sol.nombre_anfitrion || '',
+      motivo: sol.motivo || '',
       nombre_sugerido: sol.nombre_whatsapp_visitante || '',
       telefono_sugerido: telefonoSugerido,
       expira_en: sol.token_expira_en,
+      direcciones,
+      empleados,
     });
   } catch (errorToken) {
     console.error('Error al consultar invitación pública:', errorToken);
@@ -1524,23 +1890,61 @@ aplicacion.post('/api/invitaciones-publicas/:token/completar', async (solicitud,
       return respuesta.status(404).json({ error: 'Enlace de invitación inválido.' });
     }
 
-    const { cedula, nombre_completo, id_rol = 1, telefono = '', eps = '', arl = '' } =
-      solicitud.body || {};
+    const {
+      cedula,
+      nombre_completo,
+      id_rol = 1,
+      telefono = '',
+      eps = '',
+      arl = '',
+      rh = '',
+      motivo = '',
+      id_direccion = '',
+      persona_contacto = '',
+      cedula_anfitrion = '',
+      acepto_politicas = false,
+    } = solicitud.body || {};
 
     const cedulaLimpia = String(cedula ?? '').trim();
     const nombreLimpio = String(nombre_completo ?? '').trim();
     const telefonoLimpio = String(telefono ?? '').trim();
     const epsLimpia = String(eps ?? '').trim();
     const arlLimpia = String(arl ?? '').trim();
+    const rhLimpio = String(rh ?? '').trim().toUpperCase();
+    const motivoLimpio = String(motivo ?? '').trim().slice(0, 250);
+    const idDireccionNum = Number(id_direccion) || 0;
+    const personaContactoLimpia = String(persona_contacto ?? '').trim().slice(0, 100);
+    const cedulaAnfitrionLimpia = String(cedula_anfitrion ?? '').trim();
     const idRolSeguro = Number(id_rol) === 3 ? 3 : 1;
 
-    if (!cedulaLimpia || !nombreLimpio || !telefonoLimpio || !epsLimpia || !arlLimpia) {
+    if (acepto_politicas !== true) {
       return respuesta.status(400).json({
-        error: 'Todos los campos (cédula, nombre completo, celular WhatsApp, EPS y ARL) son obligatorios.',
+        error:
+          'Debes aceptar la política de tratamiento de datos personales (Ley 1581 de 2012) para continuar.',
       });
     }
 
-    const telefonoWhatsappVisitante = normalizarTelefonoWhatsapp(telefonoLimpio);
+    const TIPOS_RH_VALIDOS = new Set(['O+', 'O-', 'A+', 'A-', 'B+', 'B-', 'AB+', 'AB-']);
+    if (
+      !cedulaLimpia ||
+      !nombreLimpio ||
+      !telefonoLimpio ||
+      !epsLimpia ||
+      !arlLimpia ||
+      !rhLimpio ||
+      motivoLimpio.length < 2
+    ) {
+      return respuesta.status(400).json({
+        error:
+          'Todos los campos (cédula, nombre completo, celular WhatsApp, EPS, ARL, tipo de sangre RH y razón de la reunión) son obligatorios.',
+      });
+    }
+    if (!TIPOS_RH_VALIDOS.has(rhLimpio)) {
+      return respuesta.status(400).json({
+        error: 'Selecciona un tipo de sangre (RH) válido (O+, O-, A+, A-, B+, B-, AB+ o AB-).',
+      });
+    }
+
     if (normalizarUltimos10Digitos(telefonoLimpio).length < 7) {
       return respuesta.status(400).json({
         error: 'Ingresa un número de celular / WhatsApp válido (mínimo 10 dígitos).',
@@ -1565,7 +1969,17 @@ aplicacion.post('/api/invitaciones-publicas/:token/completar', async (solicitud,
         error: 'Este enlace ya fue utilizado y el código QR ya fue generado.',
       });
     }
-    if (sol.estado !== 'APROBADA' || Number(sol.expirado) === 1) {
+    if (sol.estado === 'PENDIENTE_APROBACION') {
+      return respuesta.status(202).json({
+        estado: 'PENDIENTE_APROBACION',
+        mensaje: `Tu solicitud ya fue enviada a ${sol.nombre_anfitrion} y está esperando aprobación.`,
+        nombre_anfitrion: sol.nombre_anfitrion,
+        motivo: sol.motivo,
+      });
+    }
+
+    const estadosPermitidos = new Set(['ESPERANDO_FORMULARIO', 'APROBADA']);
+    if (!estadosPermitidos.has(sol.estado) || Number(sol.expirado) === 1) {
       return respuesta.status(410).json({
         error: 'Este enlace de invitación ha expirado. Solicita uno nuevo por WhatsApp.',
       });
@@ -1577,129 +1991,174 @@ aplicacion.post('/api/invitaciones-publicas/:token/completar', async (solicitud,
         : Number(sol.rol_invitado) === 3
           ? 3
           : 1;
-    const telefonoDestinoVisitante =
-      normalizarTelefonoWhatsapp(sol.telefono_visitante || '') || telefonoWhatsappVisitante;
 
-    const configUnifi = obtenerConfiguracionUnifi();
-    const puertasSeleccionadas = configUnifi.puertasVisitante;
-    if (puertasSeleccionadas.length < 2) {
-      return respuesta.status(500).json({
-        error:
-          'No hay suficientes puertas configuradas en el servidor (UNIFI_PUERTAS_VISITANTE) para generar el QR.',
-      });
-    }
-
-    const { nombres, apellidos } = dividirNombreCompleto(nombreLimpio);
-    const duracionVigencia = Math.max(
-      Number(process.env.WHATSAPP_QR_VENTANA_SEGUNDOS) || 7200,
-      300
-    );
-    const limiteUsos = configUnifi.maxAccesos || 6;
-    const motivoRegistro = sol.motivo
-      ? `${sol.motivo} (Anfitrión: ${sol.nombre_anfitrion})`
-      : `Visita a ${sol.nombre_anfitrion}`;
-
-    const visitanteUnifi = await crearVisitanteUnifi({
-      nombres,
-      apellidos,
-      motivo: motivoRegistro,
+    const datosVisitante = {
+      cedula: cedulaLimpia,
+      nombre_completo: nombreLimpio,
+      id_rol: idRolFinal,
       telefono: telefonoLimpio,
-      doorIds: puertasSeleccionadas,
-      ventanaSegundos: duracionVigencia,
-    });
+      eps: epsLimpia,
+      arl: arlLimpia,
+      rh: rhLimpio,
+      motivo: motivoLimpio,
+    };
 
-    let qrGenerado;
-    let idRegistro;
-    let idQr;
-    try {
-      qrGenerado = await generarQrVisitanteUnifi(visitanteUnifi.visitorId);
-      const guardado = await guardarVisitaConQrEnBd(poolBaseDatos, {
-        datosPersona: {
-          cedula: cedulaLimpia,
-          nombre_completo: nombreLimpio,
-          telefono: telefonoLimpio,
-          eps: epsLimpia,
-          arl: arlLimpia,
-          id_rol: idRolFinal,
-        },
-        motivo: motivoRegistro,
-        visitanteUnifi,
-        limiteUsos,
-        qrBase64: qrGenerado.base64DataUrl,
-        idSolicitudWhatsapp: sol.id_solicitud,
-        telefonoWhatsappVisitante: telefonoDestinoVisitante,
-      });
-      idRegistro = guardado.idRegistro;
-      idQr = guardado.idQr;
-    } catch (errorPosteriorAUnifi) {
-      await eliminarVisitanteUnifi(visitanteUnifi.visitorId, true).catch(() => {});
-      throw errorPosteriorAUnifi;
-    }
+    // Caso 1: Visitante espontáneo (ESPERANDO_FORMULARIO) -> guarda datos y pide aprobación a la Dirección o empleado elegido
+    if (sol.estado === 'ESPERANDO_FORMULARIO') {
+      let idDireccionFinal = null;
+      let cedulaAnfitrionFinal = null;
+      let nombreDestinoFinal = '';
+      let telefonosAprobadores = [];
 
-    let whatsappEnviado = false;
-    let motivoWhatsapp = null;
-    if (whatsappConfigurado() && telefonoDestinoVisitante && !visitanteUnifi.simulado) {
-      try {
-        const horaFin = new Date(Number(visitanteUnifi.finTimestamp) * 1000).toLocaleTimeString(
-          'es-CO',
-          { hour: '2-digit', minute: '2-digit' }
+      if (idDireccionNum > 0) {
+        const [filasDir] = await poolBaseDatos.query(
+          `SELECT id_direccion, nombre_direccion, responsable_nombre, telefono_aprobacion
+           FROM direcciones
+           WHERE id_direccion = ? AND activa = 1
+           LIMIT 1`,
+          [idDireccionNum]
         );
-        await enviarImagenQrWhatsapp(
-          telefonoDestinoVisitante,
-          qrGenerado.bufferPng,
-          `🎫 Pase de ingreso QR — ${nombreLimpio}\n` +
-            `👤 Anfitrión: ${sol.nombre_anfitrion}\n` +
-            `⏰ Válido hasta: ${horaFin} (${limiteUsos} accesos)\n` +
-            'Presenta este código frente al lector de entrada.'
+        if (filasDir.length === 0) {
+          return respuesta.status(400).json({
+            error: 'La dirección/área seleccionada no existe o está inactiva.',
+          });
+        }
+        const dir = filasDir[0];
+        idDireccionFinal = dir.id_direccion;
+        cedulaAnfitrionFinal = `DIR-${dir.id_direccion}`;
+        nombreDestinoFinal = personaContactoLimpia
+          ? `${dir.nombre_direccion} (${personaContactoLimpia})`
+          : dir.nombre_direccion;
+
+        const [filasResp] = await poolBaseDatos.query(
+          `SELECT p.telefono
+           FROM direccion_responsables dr
+           INNER JOIN personas p ON dr.cedula = p.cedula
+           WHERE dr.id_direccion = ? AND p.telefono IS NOT NULL AND TRIM(p.telefono) <> ''`,
+          [dir.id_direccion]
         );
-        whatsappEnviado = true;
-      } catch (errWaFoto) {
-        const plantillaQr = String(process.env.WHATSAPP_TEMPLATE_QR || '').trim();
-        if (errWaFoto.codigoMeta === 131047 && plantillaQr) {
+
+        const vistosUlt10 = new Set();
+        const agregarTelefono = (tel) => {
+          const norm = normalizarTelefonoWhatsapp(tel || '');
+          const ult10 = normalizarUltimos10Digitos(norm);
+          if (norm && ult10.length >= 7 && !vistosUlt10.has(ult10)) {
+            vistosUlt10.add(ult10);
+            telefonosAprobadores.push(norm);
+          }
+        };
+
+        for (const r of filasResp) agregarTelefono(r.telefono);
+        agregarTelefono(dir.telefono_aprobacion);
+
+        if (telefonosAprobadores.length === 0) {
+          const telRespaldo = resolverTelefonoAnfitrion({});
+          if (telRespaldo) telefonosAprobadores.push(telRespaldo);
+        }
+
+        if (telefonosAprobadores.length === 0) {
+          return respuesta.status(400).json({
+            error: `La dirección "${dir.nombre_direccion}" no tiene ningún responsable con WhatsApp configurado. Solicita apoyo en recepción.`,
+          });
+        }
+      } else if (cedulaAnfitrionLimpia) {
+        const [filasEmp] = await poolBaseDatos.query(
+          `SELECT cedula, nombre_completo, telefono
+           FROM personas
+           WHERE id_rol = 2 AND cedula = ?
+           LIMIT 1`,
+          [cedulaAnfitrionLimpia]
+        );
+        if (filasEmp.length === 0) {
+          return respuesta.status(400).json({
+            error: 'El empleado seleccionado no existe en el sistema.',
+          });
+        }
+        const empleadoElegido = filasEmp[0];
+        cedulaAnfitrionFinal = empleadoElegido.cedula;
+        nombreDestinoFinal = empleadoElegido.nombre_completo;
+        const telUnico = resolverTelefonoAnfitrion(empleadoElegido);
+        if (!telUnico) {
+          return respuesta.status(400).json({
+            error: `${empleadoElegido.nombre_completo} no tiene número de celular registrado para recibir aprobaciones por WhatsApp. Solicita apoyo en recepción.`,
+          });
+        }
+        telefonosAprobadores = [telUnico];
+      } else {
+        return respuesta.status(400).json({
+          error: 'Debes seleccionar la dirección/área o el empleado al que vienes a visitar.',
+        });
+      }
+
+      const telefonoAnfitrionPrincipal = telefonosAprobadores[0];
+
+      await poolBaseDatos.query(
+        `UPDATE solicitudes_visita_whatsapp
+         SET rol_invitado = ?,
+             nombre_whatsapp_visitante = ?,
+             id_direccion = ?,
+             cedula_anfitrion = ?,
+             nombre_anfitrion = ?,
+             telefono_anfitrion = ?,
+             motivo = ?,
+             datos_visitante_json = ?,
+             estado = 'PENDIENTE_APROBACION'
+         WHERE id_solicitud = ? AND estado = 'ESPERANDO_FORMULARIO'`,
+        [
+          idRolFinal,
+          nombreLimpio,
+          idDireccionFinal,
+          cedulaAnfitrionFinal,
+          nombreDestinoFinal,
+          telefonoAnfitrionPrincipal,
+          motivoLimpio,
+          JSON.stringify(datosVisitante),
+          sol.id_solicitud,
+        ]
+      );
+
+      if (whatsappConfigurado()) {
+        for (const telDestino of telefonosAprobadores) {
           try {
-            await enviarPlantillaWhatsapp(telefonoDestinoVisitante, plantillaQr, {
-              idioma: 'es',
+            await notificarAnfitrionSolicitudFormulario({
+              idSolicitud: sol.id_solicitud,
+              nombreAnfitrion: nombreDestinoFinal,
+              telefonoAnfitrion: telDestino,
+              datosVisitante,
+              motivo: motivoLimpio,
             });
-            whatsappEnviado = true;
-          } catch (errPlantilla) {
-            motivoWhatsapp = 'ventana_24h';
+          } catch (errNotif) {
             console.warn(
-              '[WhatsApp Bot] No se pudo enviar plantilla de respaldo al visitante:',
-              errPlantilla.message
+              `[WhatsApp Bot] Error enviando botones de aprobación a ${telDestino}:`,
+              errNotif.message
             );
           }
-        } else {
-          motivoWhatsapp = errWaFoto.codigoMeta === 131047 ? 'ventana_24h' : 'error_envio';
-          console.warn(
-            '[WhatsApp Bot] No se pudo enviar la imagen del QR al visitante:',
-            errWaFoto.message
-          );
         }
       }
 
-      if (sol.telefono_anfitrion) {
-        const etiquetaRol = idRolFinal === 3 ? 'Proveedor' : 'Visitante';
-        await enviarTextoWhatsapp(
-          sol.telefono_anfitrion,
-          `🎫 ${nombreLimpio} (${etiquetaRol}, C.C. ${cedulaLimpia}, Tel. ${telefonoLimpio}) completó su registro y ya tiene su código QR de ingreso.`
-        ).catch(() => {});
-      }
+      return respuesta.status(202).json({
+        estado: 'PENDIENTE_APROBACION',
+        mensaje: `Solicitud enviada a ${nombreDestinoFinal}. Esperando autorización para generar tu código QR.`,
+        nombre_anfitrion: nombreDestinoFinal,
+        motivo: motivoLimpio,
+      });
     }
+
+    // Caso 2: Invitación preaprobada por Anfitrión (estado === 'APROBADA') -> genera QR de inmediato
+    await poolBaseDatos.query(
+      'UPDATE solicitudes_visita_whatsapp SET motivo = ?, datos_visitante_json = ? WHERE id_solicitud = ?',
+      [motivoLimpio, JSON.stringify(datosVisitante), sol.id_solicitud]
+    );
+
+    const resultadoQr = await emitirQrDesdeSolicitud(
+      poolBaseDatos,
+      { ...sol, motivo: motivoLimpio },
+      datosVisitante
+    );
 
     return respuesta.status(201).json({
       mensaje: 'Registro completado y código QR generado exitosamente',
-      id_registro: idRegistro,
-      id_qr: idQr,
-      origen: sol.origen || 'VISITANTE',
-      rol_invitado: idRolFinal,
-      cedula: cedulaLimpia,
-      nombre_completo: nombreLimpio,
-      motivo: sol.motivo || 'Visita autorizada',
-      fin_timestamp: visitanteUnifi.finTimestamp,
-      max_usos: limiteUsos,
-      qr_base64: qrGenerado.base64DataUrl,
-      simulado: Boolean(visitanteUnifi.simulado),
-      whatsapp: { enviado: whatsappEnviado, motivo: motivoWhatsapp },
+      ...resultadoQr,
     });
   } catch (errorCompletar) {
     console.error('Error al completar registro público de visitante:', errorCompletar);

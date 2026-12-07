@@ -1,0 +1,242 @@
+.pase-tarjeta-wrapper {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 1rem;
+}
+
+.pase-tarjeta {
+  width: 100%;
+  max-width: 600px;
+  background-color: #ffffff;
+  color: #111827;
+  border: 1px solid #d1d5db;
+  border-radius: 10px;
+  padding: 1.5rem 1.65rem 1.35rem;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.08);
+  box-sizing: border-box;
+  font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
+}
+
+.pase-tarjeta-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1.25rem;
+}
+
+.pase-tarjeta-brand {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  min-width: 0;
+}
+
+.pase-tarjeta-logo {
+  width: 100%;
+  max-width: 340px;
+  max-height: 115px;
+  height: auto;
+  object-fit: contain;
+  margin-bottom: 0.55rem;
+}
+
+.pase-tarjeta-titulo {
+  margin: 0;
+  font-size: 1.6rem;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  color: #0f172a;
+  text-transform: uppercase;
+  line-height: 1.1;
+}
+
+.pase-tarjeta-fecha {
+  margin: 0.45rem 0 0;
+  font-size: 0.9rem;
+  font-weight: 600;
+  color: #1f2937;
+}
+
+.pase-tarjeta-vigencia {
+  margin: 0.2rem 0 0;
+  font-size: 0.84rem;
+  font-weight: 600;
+  color: #4b5563;
+}
+
+.pase-tarjeta-foto-col {
+  flex-shrink: 0;
+  width: 152px;
+  height: 184px;
+  border: 1.8px dashed #9ca3af;
+  border-radius: 8px;
+  background-color: #f9fafb;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  text-align: center;
+  padding: 0.4rem;
+  box-sizing: border-box;
+}
+
+.pase-tarjeta-foto-col--cargada {
+  border-style: solid;
+  border-color: #cbd5e1;
+  padding: 0;
+}
+
+.pase-tarjeta-foto-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.pase-tarjeta-foto-placeholder {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0.4rem;
+  color: #6b7280;
+}
+
+.pase-tarjeta-foto-placeholder span {
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  line-height: 1.25;
+}
+
+.pase-tarjeta-divider {
+  border: none;
+  border-top: 1.8px solid #1f2937;
+  margin: 1.15rem 0;
+}
+
+.pase-tarjeta-middle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1.25rem;
+}
+
+.pase-tarjeta-datos {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  grid-template-columns: 102px 1fr;
+  row-gap: 0.65rem;
+  column-gap: 0.65rem;
+  align-items: baseline;
+  text-align: left;
+}
+
+.pase-tarjeta-label {
+  font-size: 0.78rem;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  color: #1f2937;
+  text-transform: uppercase;
+}
+
+.pase-tarjeta-valor {
+  font-size: 0.94rem;
+  font-weight: 600;
+  color: #111827;
+  word-break: break-word;
+}
+
+.pase-tarjeta-valor--normal {
+  font-weight: 500;
+}
+
+.pase-tarjeta-qr-col {
+  flex-shrink: 0;
+  background-color: #ffffff;
+  padding: 2px;
+  border-radius: 6px;
+}
+
+.pase-tarjeta-qr-img {
+  display: block;
+  width: 210px;
+  height: 210px;
+  object-fit: contain;
+  image-rendering: pixelated;
+}
+
+.pase-tarjeta-qr-img--simulado {
+  opacity: 0.45;
+  filter: grayscale(1);
+}
+
+.pase-tarjeta-footer {
+  margin: 0;
+  text-align: center;
+  font-style: italic;
+  font-size: 0.9rem;
+  line-height: 1.4;
+  color: #1f2937;
+  padding: 0 0.5rem;
+}
+
+.pase-tarjeta-acciones {
+  width: 100%;
+  max-width: 600px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.65rem;
+  justify-content: center;
+}
+
+@media (max-width: 560px) {
+  .pase-tarjeta {
+    padding: 1.15rem 1.05rem;
+  }
+
+  .pase-tarjeta-top {
+    gap: 0.75rem;
+  }
+
+  .pase-tarjeta-logo {
+    max-width: 225px;
+    max-height: 84px;
+  }
+
+  .pase-tarjeta-titulo {
+    font-size: 1.25rem;
+  }
+
+  .pase-tarjeta-foto-col {
+    width: 112px;
+    height: 140px;
+  }
+
+  .pase-tarjeta-middle {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .pase-tarjeta-qr-col {
+    display: flex;
+    justify-content: center;
+  }
+
+  .pase-tarjeta-qr-img {
+    width: 190px;
+    height: 190px;
+  }
+
+  .pase-tarjeta-datos {
+    grid-template-columns: 92px 1fr;
+    column-gap: 0.5rem;
+  }
+}

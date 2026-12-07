@@ -21,8 +21,11 @@ const obtenerConfiguracionUnifi = () => {
     puertasVisitanteEnv.length > 0
       ? Array.from(new Set(puertasVisitanteEnv))
       : Array.from(new Set([puertaPrincipalId, puertaDefecto].filter(Boolean)));
-  const ventanaSegundos = Number(process.env.UNIFI_VENTANA_SEGUNDOS) || 3600;
-  const maxAccesos = Number(process.env.UNIFI_MAX_ACCESOS) || 6;
+  const ventanaSegundos = Number(process.env.UNIFI_VENTANA_SEGUNDOS) || 28800;
+  const maxAccesos =
+    process.env.UNIFI_MAX_ACCESOS !== undefined && process.env.UNIFI_MAX_ACCESOS !== ''
+      ? Math.max(Number(process.env.UNIFI_MAX_ACCESOS) || 0, 0)
+      : 0;
   const pollIntervalMs = Number(process.env.UNIFI_POLL_INTERVAL_MS) || 5000;
   const timeoutMs = Math.max(Number(process.env.UNIFI_TIMEOUT_MS) || 15000, 1000);
   const qrCooldownSegundos =
@@ -44,6 +47,51 @@ const obtenerConfiguracionUnifi = () => {
     pollIntervalMs,
     timeoutMs,
     qrCooldownSegundos,
+    scheduleVisitantesId: String(process.env.UNIFI_SCHEDULE_VISITANTES_ID || '').trim(),
+    soloHorarioLaboral:
+      String(process.env.UNIFI_SOLO_HORARIO_LABORAL ?? 'true').trim().toLowerCase() !== 'false',
+  };
+};
+
+/**
+ * Calcula la ventana (inicioTimestamp, finTimestamp en segundos Unix) dentro del horario laboral:
+ * - Mañana: 07:00 a 12:00
+ * - Almuerzo (sin vigencia): 12:00 a 14:00
+ * - Tarde: 14:00 a 17:00
+ *
+ * El schedule de UniFi Access (`Visitantes LIRA`) bloquea automáticamente de 12:00 a 14:00 en las puertas,
+ * y esta función además ajusta el inicio/fin del pase para que nunca quede vigente fuera de 07:00–17:00
+ * ni arranque durante la hora de almuerzo.
+ */
+const calcularVentanaHorarioLaboral = (ahoraDate = new Date()) => {
+  const anio = ahoraDate.getFullYear();
+  const mes = ahoraDate.getMonth();
+  const dia = ahoraDate.getDate();
+
+  const inicioManana = new Date(anio, mes, dia, 7, 0, 0, 0);
+  const inicioAlmuerzo = new Date(anio, mes, dia, 12, 0, 0, 0);
+  const finAlmuerzo = new Date(anio, mes, dia, 14, 0, 0, 0);
+  const finJornada = new Date(anio, mes, dia, 17, 0, 0, 0);
+
+  if (ahoraDate >= finJornada) {
+    const errHorario = new Error(
+      'Fuera de horario laboral: los códigos QR solo están vigentes de 7:00 AM a 12:00 PM y de 2:00 PM a 5:00 PM.'
+    );
+    errHorario.codigoHttp = 400;
+    throw errHorario;
+  }
+
+  let inicioDate = ahoraDate;
+  if (ahoraDate < inicioManana) {
+    inicioDate = inicioManana;
+  } else if (ahoraDate >= inicioAlmuerzo && ahoraDate < finAlmuerzo) {
+    // Durante el almuerzo (12:00 - 14:00), el QR entra en vigencia automáticamente a las 14:00
+    inicioDate = finAlmuerzo;
+  }
+
+  return {
+    inicio: Math.floor(inicioDate.getTime() / 1000),
+    fin: Math.floor(finJornada.getTime() / 1000),
   };
 };
 
@@ -358,8 +406,19 @@ const crearVisitanteUnifi = async ({
   const duracionSegundos =
     Number(ventanaSegundos) > 0 ? Number(ventanaSegundos) : config.ventanaSegundos;
 
-  const inicio = Math.floor(Date.now() / 1000);
-  const fin = inicio + duracionSegundos;
+  let inicio;
+  let fin;
+  if (config.soloHorarioLaboral) {
+    const ventanaLab = calcularVentanaHorarioLaboral(new Date());
+    inicio = ventanaLab.inicio;
+    fin = Math.min(inicio + duracionSegundos, ventanaLab.fin);
+    if (fin <= inicio) {
+      fin = ventanaLab.fin;
+    }
+  } else {
+    inicio = Math.floor(Date.now() / 1000);
+    fin = inicio + duracionSegundos;
+  }
 
   const payload = {
     first_name: String(nombres || 'Visitante').trim(),
@@ -374,6 +433,10 @@ const crearVisitanteUnifi = async ({
       type: 'door',
     })),
   };
+
+  if (config.scheduleVisitantesId) {
+    payload.schedule_id = config.scheduleVisitantesId;
+  }
 
   if (compania && String(compania).trim()) {
     payload.company = String(compania).trim();
@@ -557,6 +620,18 @@ const generarQrVisitanteUnifi = async (visitorId) => {
     base64DataUrl,
     simulado: false,
   };
+};
+
+/**
+ * Consulta el estado actual de un visitante en UniFi Access (p. ej. status === 'VISITING' y check_in_at tras check-in en kiosko).
+ */
+const obtenerVisitanteUnifi = async (visitorId) => {
+  if (!visitorId || esVisitanteSimulado(visitorId)) {
+    return null;
+  }
+  const vidCodificado = encodeURIComponent(String(visitorId));
+  const respuesta = await peticionUnifi('GET', `/visitors/${vidCodificado}`);
+  return respuesta?.data || null;
 };
 
 /**
@@ -1100,6 +1175,7 @@ const enviarQrPorCorreo = async ({
 
 module.exports = {
   obtenerConfiguracionUnifi,
+  calcularVentanaHorarioLaboral,
   modoPruebaUnifiSolicitado,
   modoPruebaUnifiActivo,
   esEntornoProduccion,
@@ -1107,6 +1183,7 @@ module.exports = {
   dividirNombreCompleto,
   anadirQuietZonePng,
   crearVisitanteUnifi,
+  obtenerVisitanteUnifi,
   eliminarVisitanteUnifi,
   listarPuertasUnifi,
   idsTodasLasPuertasUnifi,

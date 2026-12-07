@@ -27,6 +27,7 @@ import {
   revocarQrVisita,
 } from '../api/unifiApi';
 import logoLira from '../assets/logo-lira.png';
+import PanelDirecciones from '../components/PanelDirecciones';
 import './Dashboard.css';
 
 const COLORES = ['#0066cc', '#38a169', '#dd6b20', '#805ad5', '#e53e3e'];
@@ -135,13 +136,18 @@ const esRegistroConIngresoEfectivo = (visita) => {
 };
 
 /**
- * Devuelve el badge de estado que corresponde mostrar según el último movimiento
+ * Devuelve el badge de estado que corresponde mostrar según el estado del QR, el último movimiento
  * y si el registro pertenece al día de hoy o a un día anterior:
+ * - QR cancelado/revocado -> "Cancelado" (rojo)
  * - Hoy + abierto -> "En el edificio" (verde)
  * - Día anterior + abierto -> "Sin salida" (amarillo/naranja)
  * - Cerrado con salida (o sin ingreso) -> "Por fuera" (gris)
  */
 const obtenerEstadoVisita = (visita, hoyClave) => {
+  if (visita?.estado_qr === 'REVOCADO' || visita?.estado_qr === 'CANCELADO') {
+    return { tipo: 'cancelado', texto: 'Cancelado', clase: 'badge-estado-cancelado' };
+  }
+
   const abierto = determinarEstaEnEdificio(visita);
   if (!abierto) {
     return { tipo: 'fuera', texto: 'Por fuera', clase: 'badge-estado-fuera' };
@@ -591,7 +597,9 @@ const Dashboard = () => {
     if (visita.id_qr) {
       const usados = Number(visita.usos_actuales) || 0;
       const maximos = Number(visita.max_usos) || 0;
-      const estado = visita.estado_qr || 'ACTIVO';
+      const estadoRaw = visita.estado_qr || 'ACTIVO';
+      const estado =
+        estadoRaw === 'REVOCADO' || estadoRaw === 'CANCELADO' ? 'Cancelado' : estadoRaw;
       if (maximos === 0) {
         return `Controlado solo por Tiempo de vida (${usados} lecturas registradas) · Estado: ${estado}`;
       }
@@ -816,9 +824,19 @@ const Dashboard = () => {
           >
             Estadísticas
           </button>
+          <button
+            type="button"
+            onClick={() => setPestanaActiva('direcciones')}
+            className={`tab-button ${pestanaActiva === 'direcciones' ? 'active' : ''}`}
+          >
+            Direcciones / Áreas
+          </button>
         </div>
       </nav>
 
+      {pestanaActiva === 'direcciones' ? (
+        <PanelDirecciones />
+      ) : (
       <form className="filters-bar" onSubmit={aplicarFiltros}>
         <div className="filter-group">
           <label htmlFor="busqueda">Buscar</label>
@@ -897,6 +915,7 @@ const Dashboard = () => {
           </button>
         </div>
       </form>
+      )}
 
       {pestanaActiva === 'listado' && (
         <main className="dashboard-content">
@@ -1119,6 +1138,13 @@ const Dashboard = () => {
                       {visitaDetalleModal.motivo || 'Sin motivo registrado'}
                     </p>
                   </div>
+
+                  {visitaDetalleModal.rh && (
+                    <div className="modal-detail-item">
+                      <span className="modal-detail-label">Tipo de sangre (RH)</span>
+                      <p className="modal-detail-value">{visitaDetalleModal.rh}</p>
+                    </div>
+                  )}
 
                   <div className="modal-detail-item">
                     <span className="modal-detail-label">

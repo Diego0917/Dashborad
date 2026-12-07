@@ -49,38 +49,33 @@ const crearPayloadMensaje = ({
 const crearEntornoMock = () => {
   const enviados = [];
   const clienteMock = {
+    whatsappConfigurado: () => true,
     enviarTextoWhatsapp: async (to, text) => enviados.push({ tipo: 'text', to, text }),
     enviarBotonesWhatsapp: async (to, text, buttons) =>
       enviados.push({ tipo: 'buttons', to, text, buttons }),
-    enviarListaWhatsapp: async (to, text, buttonText, sectionTitle, rows) =>
-      enviados.push({ tipo: 'list', to, text, buttonText, sectionTitle, rows }),
+    enviarImagenQrWhatsapp: async (to, bufferPng, caption) =>
+      enviados.push({ tipo: 'image', to, bufferLen: bufferPng.length, caption }),
     marcarMensajeLeidoWhatsapp: async () => null,
   };
 
   const solicitudes = [];
   let seq = 1;
   const empleados = [
-    { cedula: '101', nombre_completo: 'Carlos Pérez', telefono: '3001112222' },
-    { cedula: '102', nombre_completo: 'Carlos Gómez', telefono: '3003334444' },
+    { cedula: '101', nombre_completo: 'Carlos Pérez', telefono: '3001112222', eps: null, arl: null },
+    { cedula: '102', nombre_completo: 'Carlos Gómez', telefono: '3003334444', eps: null, arl: null },
   ];
 
   const poolMock = {
     query: async (sql, params = []) => {
       const q = sql.replace(/\s+/g, ' ').trim();
 
-      // Lookup de empleado por últimos 10 dígitos del teléfono
+      // Lookup de empleado por últimos 10 dígitos
       if (q.includes('FROM personas') && q.includes('RIGHT(REPLACE(')) {
         const ult10 = String(params[0] || '');
         const match = empleados.find(
           (e) => normalizarUltimos10Digitos(e.telefono) === ult10
         );
         return [match ? [match] : []];
-      }
-
-      // Búsqueda de empleados por nombre
-      if (q.startsWith('SELECT cedula, nombre_completo, telefono FROM personas')) {
-        const patron = String(params[0] || '').replace(/%/g, '').toLowerCase();
-        return [empleados.filter((e) => e.nombre_completo.toLowerCase().includes(patron))];
       }
 
       // Sesiones activas de visitante
@@ -98,135 +93,60 @@ const crearEntornoMock = () => {
         return [activas.slice(0, 1)];
       }
 
-      // Borradores activos de anfitrión
-      if (q.includes("FROM solicitudes_visita_whatsapp WHERE telefono_anfitrion = ? AND origen = 'ANFITRION'")) {
-        const tel = params[0];
-        const estados = params.slice(1);
-        const activas = solicitudes
-          .filter(
-            (s) =>
-              s.telefono_anfitrion === tel &&
-              s.origen === 'ANFITRION' &&
-              estados.includes(s.estado)
-          )
-          .sort((a, b) => b.id_solicitud - a.id_solicitud);
-        return [activas.slice(0, 1)];
-      }
-
       // Lookup por id_solicitud
       if (q.startsWith('SELECT * FROM solicitudes_visita_whatsapp WHERE id_solicitud = ?')) {
         const encontrada = solicitudes.find((s) => s.id_solicitud === Number(params[0]));
         return [encontrada ? [encontrada] : []];
       }
 
-      // INSERT flujo anfitrión
-      if (q.includes("VALUES ('ANFITRION', ?, NULL, ?, ?, ?, 'ANFITRION_ESPERANDO_NOMBRE')")) {
-        const nueva = {
-          id_solicitud: seq++,
-          origen: 'ANFITRION',
-          rol_invitado: Number(params[0]),
-          telefono_visitante: null,
-          nombre_whatsapp_visitante: null,
-          cedula_anfitrion: params[1],
-          nombre_anfitrion: params[2],
-          telefono_anfitrion: params[3],
-          estado: 'ANFITRION_ESPERANDO_NOMBRE',
-          candidatos_json: null,
-          motivo: null,
-          token_formulario: null,
-        };
-        solicitudes.push(nueva);
-        return [{ insertId: nueva.id_solicitud }];
-      }
-
-      // INSERT flujo visitante
-      if (q.includes("VALUES ('VISITANTE', 1, ?, ?, 'ESPERANDO_ANFITRION')")) {
+      // INSERT visitante directo con enlace (ESPERANDO_FORMULARIO)
+      if (q.includes("'ESPERANDO_FORMULARIO'")) {
         const nueva = {
           id_solicitud: seq++,
           origen: 'VISITANTE',
           rol_invitado: 1,
           telefono_visitante: params[0],
           nombre_whatsapp_visitante: params[1],
-          estado: 'ESPERANDO_ANFITRION',
-          candidatos_json: null,
+          estado: 'ESPERANDO_FORMULARIO',
+          token_formulario: params[2],
           cedula_anfitrion: null,
           nombre_anfitrion: null,
           telefono_anfitrion: null,
           motivo: null,
-          token_formulario: null,
+          datos_visitante_json: null,
         };
         solicitudes.push(nueva);
         return [{ insertId: nueva.id_solicitud }];
       }
 
-      // Expirar sesiones
+      // INSERT anfitrión enlace preaprobado instantáneo (APROBADA)
+      if (q.includes("VALUES ('ANFITRION', ?, NULL, ?, ?, ?, ?, 'APROBADA'")) {
+        const nueva = {
+          id_solicitud: seq++,
+          origen: 'ANFITRION',
+          rol_invitado: Number(params[0]),
+          telefono_visitante: null,
+          nombre_whatsapp_visitante: null,
+          id_direccion: params[1],
+          cedula_anfitrion: params[2],
+          nombre_anfitrion: params[3],
+          telefono_anfitrion: params[4],
+          estado: 'APROBADA',
+          token_formulario: params[5],
+          motivo: null,
+          datos_visitante_json: null,
+        };
+        solicitudes.push(nueva);
+        return [{ insertId: nueva.id_solicitud }];
+      }
+
       if (q.startsWith("UPDATE solicitudes_visita_whatsapp SET estado = 'EXPIRADA'")) {
-        if (q.includes("WHERE telefono_visitante = ? AND origen = 'VISITANTE'")) {
-          const tel = params[0];
-          const estados = params.slice(1);
-          for (const s of solicitudes) {
-            if (s.telefono_visitante === tel && s.origen === 'VISITANTE' && estados.includes(s.estado)) {
-              s.estado = 'EXPIRADA';
-            }
-          }
-        } else if (q.includes("WHERE telefono_anfitrion = ? AND origen = 'ANFITRION'")) {
-          const tel = params[0];
-          const estados = params.slice(1);
-          for (const s of solicitudes) {
-            if (s.telefono_anfitrion === tel && s.origen === 'ANFITRION' && estados.includes(s.estado)) {
-              s.estado = 'EXPIRADA';
-            }
-          }
-        }
         return [{ affectedRows: 1 }];
       }
 
-      if (q.includes("SET nombre_whatsapp_visitante = ?, estado = 'ANFITRION_ESPERANDO_MOTIVO'")) {
-        const sol = solicitudes.find((s) => s.id_solicitud === Number(params[1]));
-        sol.nombre_whatsapp_visitante = params[0];
-        sol.estado = 'ANFITRION_ESPERANDO_MOTIVO';
-        return [{ affectedRows: 1 }];
-      }
-
-      if (q.includes("SET motivo = ?, estado = 'APROBADA', token_formulario = ?")) {
-        const sol = solicitudes.find((s) => s.id_solicitud === Number(params[3]));
-        sol.motivo = params[0];
-        sol.estado = 'APROBADA';
-        sol.token_formulario = params[1];
-        return [{ affectedRows: 1 }];
-      }
-
-      if (q.includes("SET candidatos_json = ?, estado = 'ELIGIENDO_ANFITRION'")) {
-        const sol = solicitudes.find((s) => s.id_solicitud === Number(params[1]));
-        sol.candidatos_json = params[0];
-        sol.estado = 'ELIGIENDO_ANFITRION';
-        return [{ affectedRows: 1 }];
-      }
-
-      if (
-        q.includes("SET cedula_anfitrion = ?, nombre_anfitrion = ?, telefono_anfitrion = ?, estado = 'ESPERANDO_MOTIVO'") ||
-        q.includes("candidatos_json = NULL, estado = 'ESPERANDO_MOTIVO'")
-      ) {
-        const sol = solicitudes.find((s) => s.id_solicitud === Number(params[3]));
-        sol.cedula_anfitrion = params[0];
-        sol.nombre_anfitrion = params[1];
-        sol.telefono_anfitrion = params[2];
-        sol.candidatos_json = null;
-        sol.estado = 'ESPERANDO_MOTIVO';
-        return [{ affectedRows: 1 }];
-      }
-
-      if (q.includes("SET motivo = ?, estado = 'PENDIENTE_APROBACION'")) {
-        const sol = solicitudes.find((s) => s.id_solicitud === Number(params[1]));
-        sol.motivo = params[0];
-        sol.estado = 'PENDIENTE_APROBACION';
-        return [{ affectedRows: 1 }];
-      }
-
-      if (q.includes("SET estado = 'APROBADA', token_formulario = ?")) {
-        const sol = solicitudes.find((s) => s.id_solicitud === Number(params[2]));
-        sol.estado = 'APROBADA';
-        sol.token_formulario = params[0];
+      if (q.startsWith("UPDATE solicitudes_visita_whatsapp SET estado = 'RECHAZADA'")) {
+        const sol = solicitudes.find((s) => s.id_solicitud === Number(params[0]));
+        if (sol) sol.estado = 'RECHAZADA';
         return [{ affectedRows: 1 }];
       }
 
@@ -256,93 +176,102 @@ test('verificarFirmaMeta valida firma HMAC-SHA256 correctamente', () => {
   assert.equal(verificarFirmaMeta(raw, undefined, ''), true);
 });
 
-test('flujo visitante espontáneo: saludo -> lista de anfitriones -> motivo -> aprobación', async () => {
+test('visitante espontáneo recibe enlace inmediato y tras aprobar anfitrión recibe QR PNG', async () => {
   limpiarCacheMensajesProcesados();
   const { enviados, clienteMock, solicitudes, poolMock } = crearEntornoMock();
 
-  // 1) Visitante (no empleado) saluda
+  // 1) Visitante escribe "Hola" -> recibe enlace inmediato sin preguntas por chat
   await procesarWebhookWhatsapp(
     poolMock,
-    crearPayloadMensaje({ from: '573205550000', id: 'wamid.1', text: 'Hola' }),
+    crearPayloadMensaje({ from: '573205550000', id: 'wamid.v.1', text: 'Hola' }),
     clienteMock
   );
   assert.equal(solicitudes.length, 1);
   assert.equal(solicitudes[0].origen, 'VISITANTE');
-  assert.equal(solicitudes[0].estado, 'ESPERANDO_ANFITRION');
+  assert.equal(solicitudes[0].estado, 'ESPERANDO_FORMULARIO');
+  assert.match(enviados[enviados.length - 1].text, /\/registro-visita\/[a-f0-9]{48}/);
 
-  // Reintento duplicado del mismo wamid.1 debe ignorarse
-  const conteoAntes = enviados.length;
+  // Deduplicación de reintento wamid.v.1
+  const totalAntes = enviados.length;
   await procesarWebhookWhatsapp(
     poolMock,
-    crearPayloadMensaje({ from: '573205550000', id: 'wamid.1', text: 'Hola' }),
+    crearPayloadMensaje({ from: '573205550000', id: 'wamid.v.1', text: 'Hola' }),
     clienteMock
   );
-  assert.equal(enviados.length, conteoAntes);
+  assert.equal(enviados.length, totalAntes);
 
-  // 2) Visitante busca "Carlos" -> recibe lista interactiva con 2 opciones
-  await procesarWebhookWhatsapp(
-    poolMock,
-    crearPayloadMensaje({ from: '573205550000', id: 'wamid.2', text: 'Carlos' }),
-    clienteMock
-  );
-  assert.equal(solicitudes[0].estado, 'ELIGIENDO_ANFITRION');
-  const ultimoMsg = enviados[enviados.length - 1];
-  assert.equal(ultimoMsg.tipo, 'list');
-  assert.equal(ultimoMsg.rows.length, 2);
+  // 2) Simular que el visitante llenó el formulario (anfitrión + motivo + RH) -> PENDIENTE_APROBACION
+  solicitudes[0].estado = 'PENDIENTE_APROBACION';
+  solicitudes[0].cedula_anfitrion = '101';
+  solicitudes[0].nombre_anfitrion = 'Carlos Pérez';
+  solicitudes[0].telefono_anfitrion = '573001112222';
+  solicitudes[0].motivo = 'Reunión comercial';
+  solicitudes[0].datos_visitante_json = JSON.stringify({
+    cedula: '1001234567',
+    nombre_completo: 'Juan Visitante',
+    id_rol: 1,
+    telefono: '3205550000',
+    eps: 'Sura',
+    arl: 'Bolívar',
+    rh: 'O+',
+    motivo: 'Reunión comercial',
+  });
 
-  // 3) Visitante selecciona "Carlos Pérez" (índice 0)
-  await procesarWebhookWhatsapp(
-    poolMock,
-    crearPayloadMensaje({
-      from: '573205550000',
-      id: 'wamid.3',
-      type: 'interactive',
-      interactive: { type: 'list_reply', list_reply: { id: 'elegir_1_0', title: 'Carlos Pérez' } },
+  let guardadoBd = null;
+  const serviciosUnifiMock = {
+    obtenerConfiguracionUnifi: () => ({ puertasVisitante: ['p1', 'p2'], maxAccesos: 6 }),
+    dividirNombreCompleto: (n) => ({ nombres: n.split(' ')[0], apellidos: n.split(' ')[1] || '.' }),
+    crearVisitanteUnifi: async () => ({
+      visitorId: 'vis-123',
+      puertasAsignadas: ['p1', 'p2'],
+      inicioTimestamp: Math.floor(Date.now() / 1000),
+      finTimestamp: Math.floor(Date.now() / 1000) + 7200,
+      simulado: false,
     }),
-    clienteMock
-  );
-  assert.equal(solicitudes[0].estado, 'ESPERANDO_MOTIVO');
-  assert.equal(solicitudes[0].telefono_anfitrion, '573001112222');
+    eliminarVisitanteUnifi: async () => {},
+    generarQrVisitanteUnifi: async () => ({
+      bufferPng: Buffer.from([137, 80, 78, 71]),
+      base64DataUrl: 'data:image/png;base64,iVBORw==',
+    }),
+    guardarVisitaConQrEnBd: async (_pool, datos) => {
+      guardadoBd = datos;
+      return { idRegistro: 42, idQr: 15 };
+    },
+  };
 
-  // 4) Visitante escribe motivo -> anfitrión recibe botones Aprobar / Rechazar
-  await procesarWebhookWhatsapp(
-    poolMock,
-    crearPayloadMensaje({ from: '573205550000', id: 'wamid.4', text: 'Reunión de soporte' }),
-    clienteMock
-  );
-  assert.equal(solicitudes[0].estado, 'PENDIENTE_APROBACION');
-  const msgBotones = enviados.find((m) => m.tipo === 'buttons');
-  assert.ok(msgBotones);
-  assert.equal(msgBotones.to, '573001112222');
-  assert.equal(msgBotones.buttons[0].id, 'aprobar_1');
-
-  // 5) Anfitrión pulsa "Aprobar visita" -> visitante recibe enlace con token
+  // 3) Anfitrión pulsa "✅ Aprobar visita" -> se genera QR y se envía imagen al visitante
   await procesarWebhookWhatsapp(
     poolMock,
     crearPayloadMensaje({
       from: '573001112222',
       nombre: 'Carlos Pérez',
-      id: 'wamid.5',
+      id: 'wamid.v.2',
       type: 'interactive',
       interactive: {
         type: 'button_reply',
-        button_reply: { id: 'aprobar_1', title: 'Aprobar visita' },
+        button_reply: { id: 'aprobar_1', title: '✅ Aprobar visita' },
       },
     }),
-    clienteMock
+    clienteMock,
+    serviciosUnifiMock
   );
-  assert.equal(solicitudes[0].estado, 'APROBADA');
-  assert.ok(solicitudes[0].token_formulario && solicitudes[0].token_formulario.length === 48);
-  const msgEnlace = enviados[enviados.length - 1];
-  assert.equal(msgEnlace.to, '573205550000');
-  assert.match(msgEnlace.text, /\/registro-visita\/[a-f0-9]{48}/);
+
+  assert.ok(guardadoBd);
+  assert.equal(guardadoBd.datosPersona.rh, 'O+');
+  assert.equal(guardadoBd.datosPersona.cedula, '1001234567');
+  assert.equal(guardadoBd.limiteUsos, 0);
+  const msgQr = enviados.find((m) => m.tipo === 'image');
+  assert.ok(msgQr);
+  assert.equal(msgQr.to, '573205550000');
+  assert.match(msgQr.caption, /Válido hasta:/);
+  assert.doesNotMatch(msgQr.caption, /accesos/i);
 });
 
-test('flujo anfitrión (empleado): saludo -> botones -> invitar proveedor -> enlace preaprobado', async () => {
+test('empleado anfitrión recibe enlace preaprobado directo sin preguntar Visitante/Proveedor', async () => {
   limpiarCacheMensajesProcesados();
   const { enviados, clienteMock, solicitudes, poolMock } = crearEntornoMock();
 
-  // 1) Empleado (Carlos Pérez, 573001112222) escribe "Hola" -> recibe menú de 3 botones
+  // Empleado escribe "Hola" -> enlace APROBADA inmediato sin botones redundantes
   await procesarWebhookWhatsapp(
     poolMock,
     crearPayloadMensaje({
@@ -353,70 +282,18 @@ test('flujo anfitrión (empleado): saludo -> botones -> invitar proveedor -> enl
     }),
     clienteMock
   );
-  assert.equal(solicitudes.length, 0);
-  const msgMenu = enviados[enviados.length - 1];
-  assert.equal(msgMenu.tipo, 'buttons');
-  assert.equal(msgMenu.buttons.length, 3);
-  assert.equal(msgMenu.buttons[0].id, 'invitar_visitante');
-  assert.equal(msgMenu.buttons[1].id, 'invitar_proveedor');
-  assert.equal(msgMenu.buttons[2].id, 'modo_visitante');
 
-  // 2) Empleado elige "Proveedor"
-  await procesarWebhookWhatsapp(
-    poolMock,
-    crearPayloadMensaje({
-      from: '573001112222',
-      nombre: 'Carlos Pérez',
-      id: 'wamid.emp.2',
-      type: 'interactive',
-      interactive: {
-        type: 'button_reply',
-        button_reply: { id: 'invitar_proveedor', title: 'Proveedor' },
-      },
-    }),
-    clienteMock
-  );
   assert.equal(solicitudes.length, 1);
   assert.equal(solicitudes[0].origen, 'ANFITRION');
-  assert.equal(solicitudes[0].rol_invitado, 3);
-  assert.equal(solicitudes[0].telefono_visitante, null);
-  assert.equal(solicitudes[0].estado, 'ANFITRION_ESPERANDO_NOMBRE');
-
-  // 3) Empleado escribe nombre del proveedor
-  await procesarWebhookWhatsapp(
-    poolMock,
-    crearPayloadMensaje({
-      from: '573001112222',
-      nombre: 'Carlos Pérez',
-      id: 'wamid.emp.3',
-      text: 'María Rodríguez',
-    }),
-    clienteMock
-  );
-  assert.equal(solicitudes[0].nombre_whatsapp_visitante, 'María Rodríguez');
-  assert.equal(solicitudes[0].estado, 'ANFITRION_ESPERANDO_MOTIVO');
-
-  // 4) Empleado escribe "Visita" como motivo -> NO debe reiniciar menú, debe generar enlace APROBADA
-  await procesarWebhookWhatsapp(
-    poolMock,
-    crearPayloadMensaje({
-      from: '573001112222',
-      nombre: 'Carlos Pérez',
-      id: 'wamid.emp.4',
-      text: 'Visita',
-    }),
-    clienteMock
-  );
   assert.equal(solicitudes[0].estado, 'APROBADA');
-  assert.equal(solicitudes[0].motivo, 'Visita');
   assert.ok(solicitudes[0].token_formulario && solicitudes[0].token_formulario.length === 48);
   const msgReenviable = enviados[enviados.length - 1];
+  assert.equal(msgReenviable.tipo, 'text');
   assert.equal(msgReenviable.to, '573001112222');
-  assert.match(msgReenviable.text, /María Rodríguez/);
   assert.match(msgReenviable.text, /\/registro-visita\/[a-f0-9]{48}/);
 });
 
-test('empleado puede elegir Modo Visitante y buscar otro anfitrión', async () => {
+test('empleado que escribe "visitante" recibe enlace de visitante externo (ESPERANDO_FORMULARIO)', async () => {
   limpiarCacheMensajesProcesados();
   const { enviados, clienteMock, solicitudes, poolMock } = crearEntornoMock();
 
@@ -425,31 +302,14 @@ test('empleado puede elegir Modo Visitante y buscar otro anfitrión', async () =
     crearPayloadMensaje({
       from: '573001112222',
       nombre: 'Carlos Pérez',
-      id: 'wamid.mod.1',
-      type: 'interactive',
-      interactive: {
-        type: 'button_reply',
-        button_reply: { id: 'modo_visitante', title: 'Modo Visitante' },
-      },
+      id: 'wamid.emp.vis.1',
+      text: 'visitante',
     }),
     clienteMock
   );
+
   assert.equal(solicitudes.length, 1);
   assert.equal(solicitudes[0].origen, 'VISITANTE');
-  assert.equal(solicitudes[0].estado, 'ESPERANDO_ANFITRION');
-
-  // Siguiente texto continúa en flujo visitante (no regresa al menú de anfitrión)
-  await procesarWebhookWhatsapp(
-    poolMock,
-    crearPayloadMensaje({
-      from: '573001112222',
-      nombre: 'Carlos Pérez',
-      id: 'wamid.mod.2',
-      text: 'Gómez',
-    }),
-    clienteMock
-  );
-  assert.equal(solicitudes[0].estado, 'ESPERANDO_MOTIVO');
-  assert.equal(solicitudes[0].nombre_anfitrion, 'Carlos Gómez');
-  assert.match(enviados[enviados.length - 1].text, /Carlos Gómez/);
+  assert.equal(solicitudes[0].estado, 'ESPERANDO_FORMULARIO');
+  assert.match(enviados[enviados.length - 1].text, /\/registro-visita\/[a-f0-9]{48}/);
 });

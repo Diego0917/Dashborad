@@ -503,13 +503,14 @@ const guardarVisitaConQrEnBd = async (
     await conexion.beginTransaction();
 
     await conexion.query(
-      `INSERT INTO personas (cedula, nombre_completo, telefono, eps, arl, id_rol)
-       VALUES (?, ?, ?, ?, ?, ?)
+      `INSERT INTO personas (cedula, nombre_completo, telefono, eps, arl, rh, id_rol)
+       VALUES (?, ?, ?, ?, ?, ?, ?)
        ON DUPLICATE KEY UPDATE
          nombre_completo = VALUES(nombre_completo),
          telefono = COALESCE(VALUES(telefono), personas.telefono),
          eps = COALESCE(VALUES(eps), personas.eps),
          arl = COALESCE(VALUES(arl), personas.arl),
+         rh = COALESCE(VALUES(rh), personas.rh),
          id_rol = VALUES(id_rol)`,
       [
         datosPersona.cedula,
@@ -517,6 +518,7 @@ const guardarVisitaConQrEnBd = async (
         datosPersona.telefono,
         datosPersona.eps,
         datosPersona.arl,
+        datosPersona.rh || null,
         datosPersona.id_rol,
       ]
     );
@@ -558,7 +560,7 @@ const guardarVisitaConQrEnBd = async (
              id_registro = ?,
              telefono_visitante = COALESCE(NULLIF(telefono_visitante, ''), ?),
              nombre_whatsapp_visitante = COALESCE(NULLIF(nombre_whatsapp_visitante, ''), ?)
-         WHERE id_solicitud = ? AND estado = 'APROBADA'`,
+         WHERE id_solicitud = ? AND estado IN ('APROBADA', 'PENDIENTE_APROBACION')`,
         [
           idRegistro,
           telefonoWhatsappVisitante || datosPersona.telefono || null,

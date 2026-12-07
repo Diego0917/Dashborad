@@ -154,6 +154,37 @@ export const revocarQrVisita = async (idRegistro) => {
 };
 
 /**
+ * CRUD DE DIRECCIONES / ÁREAS DE LA EMPRESA
+ */
+export const obtenerDirecciones = async () => {
+  const respuesta = await api.get('/direcciones');
+  return respuesta.data;
+};
+
+export const crearDireccion = async (datosDireccion) => {
+  const respuesta = await api.post('/direcciones', datosDireccion);
+  return respuesta.data;
+};
+
+export const actualizarDireccion = async (idDireccion, datosDireccion) => {
+  const respuesta = await api.put(`/direcciones/${idDireccion}`, datosDireccion);
+  return respuesta.data;
+};
+
+export const eliminarDireccion = async (idDireccion) => {
+  const respuesta = await api.delete(`/direcciones/${idDireccion}`);
+  return respuesta.data;
+};
+
+/**
+ * LISTAR EMPLEADOS REGISTRADOS (id_rol = 2) PARA ASIGNAR RESPONSABLES DE ÁREA
+ */
+export const obtenerEmpleados = async () => {
+  const respuesta = await api.get('/empleados');
+  return respuesta.data;
+};
+
+/**
  * BUSCAR USUARIOS / EMPLEADOS REGISTRADOS CON ROSTRO EN UNIFI ACCESS
  * Consume GET /api/v1/developer/users/search a través del backend
  */

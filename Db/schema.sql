@@ -14,6 +14,7 @@ CREATE TABLE personas (
     telefono VARCHAR(20),
     eps VARCHAR(50),
     arl VARCHAR(50),
+    rh VARCHAR(10) NULL,
     id_rol INT NOT NULL,
     unifi_user_id VARCHAR(64) NULL UNIQUE,
     INDEX idx_personas_rol (id_rol),
@@ -79,6 +80,30 @@ CREATE TABLE IF NOT EXISTS migraciones_schema (
     ejecutada_en TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
+-- Direcciones / Áreas de la empresa y sus responsables de aprobación por WhatsApp
+CREATE TABLE IF NOT EXISTS direcciones (
+    id_direccion INT AUTO_INCREMENT PRIMARY KEY,
+    nombre_direccion VARCHAR(100) NOT NULL UNIQUE,
+    responsable_nombre VARCHAR(120) NULL,
+    telefono_aprobacion VARCHAR(64) NULL,
+    activa TINYINT(1) NOT NULL DEFAULT 1,
+    creado_en TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+-- Relación muchos-a-muchos entre direcciones/áreas y empleados responsables/aprobadores
+CREATE TABLE IF NOT EXISTS direccion_responsables (
+    id_direccion INT NOT NULL,
+    cedula VARCHAR(20) NOT NULL,
+    creado_en TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (id_direccion, cedula),
+    CONSTRAINT fk_dir_resp_direccion
+        FOREIGN KEY (id_direccion) REFERENCES direcciones(id_direccion)
+        ON DELETE CASCADE ON UPDATE CASCADE,
+    CONSTRAINT fk_dir_resp_persona
+        FOREIGN KEY (cedula) REFERENCES personas(cedula)
+        ON DELETE CASCADE ON UPDATE CASCADE
+);
+
 -- Solicitudes de visita gestionadas por Meta WhatsApp Cloud API (aprobación del anfitrión + formulario público)
 CREATE TABLE IF NOT EXISTS solicitudes_visita_whatsapp (
     id_solicitud INT AUTO_INCREMENT PRIMARY KEY,
@@ -87,6 +112,7 @@ CREATE TABLE IF NOT EXISTS solicitudes_visita_whatsapp (
     telefono_visitante VARCHAR(32) NULL,
     nombre_whatsapp_visitante VARCHAR(120) NULL,
     estado ENUM(
+        'ESPERANDO_FORMULARIO',
         'ESPERANDO_ANFITRION',
         'ELIGIENDO_ANFITRION',
         'ESPERANDO_MOTIVO',
@@ -97,8 +123,10 @@ CREATE TABLE IF NOT EXISTS solicitudes_visita_whatsapp (
         'RECHAZADA',
         'COMPLETADA',
         'EXPIRADA'
-    ) NOT NULL DEFAULT 'ESPERANDO_ANFITRION',
+    ) NOT NULL DEFAULT 'ESPERANDO_FORMULARIO',
     candidatos_json TEXT NULL,
+    datos_visitante_json TEXT NULL,
+    id_direccion INT NULL,
     cedula_anfitrion VARCHAR(20) NULL,
     nombre_anfitrion VARCHAR(120) NULL,
     telefono_anfitrion VARCHAR(32) NULL,

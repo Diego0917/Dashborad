@@ -22,6 +22,7 @@ Este documento contiene la estructura actualizada de las **8 tablas** que compon
 | `telefono` | `VARCHAR(20)` | — | SÍ | `NULL` | Número telefónico de contacto / WhatsApp |
 | `eps` | `VARCHAR(50)` | — | SÍ | `NULL` | Entidad promotora de salud |
 | `arl` | `VARCHAR(50)` | — | SÍ | `NULL` | Aseguradora de riesgos laborales |
+| `rh` | `VARCHAR(10)` | — | SÍ | `NULL` | Tipo de sangre y factor RH (`O+`, `O-`, `A+`, `A-`, `B+`, `B-`, `AB+`, `AB-`) |
 | `id_rol` | `INT` | FK, INDEX | NO | — | Relación con `roles(id_rol)` (`fk_persona_rol`) |
 | `unifi_user_id` | `VARCHAR(64)` | UNIQUE | SÍ | `NULL` | Identificador único del usuario en la consola UniFi Access |
 

@@ -158,6 +158,82 @@ const MIGRACIONES = [
       );
     },
   },
+  {
+    id: '005_campo_rh_personas',
+    aplicar: async (pool) => {
+      await ejecutarAlterIdempotente(
+        pool,
+        'ALTER TABLE personas ADD COLUMN rh VARCHAR(10) NULL AFTER arl'
+      );
+    },
+  },
+  {
+    id: '006_formulario_con_anfitrion_y_motivo',
+    aplicar: async (pool) => {
+      await ejecutarAlterIdempotente(
+        pool,
+        'ALTER TABLE solicitudes_visita_whatsapp ADD COLUMN datos_visitante_json TEXT NULL AFTER candidatos_json'
+      );
+      await ejecutarAlterIdempotente(
+        pool,
+        `ALTER TABLE solicitudes_visita_whatsapp MODIFY COLUMN estado ENUM(
+          'ESPERANDO_FORMULARIO',
+          'ESPERANDO_ANFITRION',
+          'ELIGIENDO_ANFITRION',
+          'ESPERANDO_MOTIVO',
+          'PENDIENTE_APROBACION',
+          'ANFITRION_ESPERANDO_NOMBRE',
+          'ANFITRION_ESPERANDO_MOTIVO',
+          'APROBADA',
+          'RECHAZADA',
+          'COMPLETADA',
+          'EXPIRADA'
+        ) NOT NULL DEFAULT 'ESPERANDO_FORMULARIO'`
+      );
+    },
+  },
+  {
+    id: '007_direcciones_y_areas',
+    aplicar: async (pool) => {
+      await pool.query(`
+        CREATE TABLE IF NOT EXISTS direcciones (
+          id_direccion INT AUTO_INCREMENT PRIMARY KEY,
+          nombre_direccion VARCHAR(100) NOT NULL UNIQUE,
+          responsable_nombre VARCHAR(255) NULL,
+          telefono_aprobacion VARCHAR(64) NULL,
+          activa TINYINT(1) NOT NULL DEFAULT 1,
+          creado_en TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+        )
+      `);
+      await ejecutarAlterIdempotente(
+        pool,
+        'ALTER TABLE solicitudes_visita_whatsapp ADD COLUMN id_direccion INT NULL AFTER datos_visitante_json'
+      );
+    },
+  },
+  {
+    id: '008_direccion_responsables',
+    aplicar: async (pool) => {
+      await pool.query(`
+        CREATE TABLE IF NOT EXISTS direccion_responsables (
+          id_direccion INT NOT NULL,
+          cedula VARCHAR(20) NOT NULL,
+          creado_en TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          PRIMARY KEY (id_direccion, cedula),
+          CONSTRAINT fk_dir_resp_direccion
+            FOREIGN KEY (id_direccion) REFERENCES direcciones(id_direccion)
+            ON DELETE CASCADE ON UPDATE CASCADE,
+          CONSTRAINT fk_dir_resp_persona
+            FOREIGN KEY (cedula) REFERENCES personas(cedula)
+            ON DELETE CASCADE ON UPDATE CASCADE
+        )
+      `);
+      await ejecutarAlterIdempotente(
+        pool,
+        'ALTER TABLE direcciones MODIFY COLUMN responsable_nombre VARCHAR(255) NULL'
+      );
+    },
+  },
 ];
 
 /**

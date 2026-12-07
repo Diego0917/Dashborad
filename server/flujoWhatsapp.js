@@ -1,17 +1,24 @@
 const crypto = require('crypto');
 const whatsappApiDefecto = require('./whatsappApi');
+const unifiAccessDefecto = require('./unifiAccess');
+const eventosRostroDefecto = require('./eventosRostro');
+
+const serviciosUnifiDefecto = {
+  obtenerConfiguracionUnifi: unifiAccessDefecto.obtenerConfiguracionUnifi,
+  dividirNombreCompleto: unifiAccessDefecto.dividirNombreCompleto,
+  crearVisitanteUnifi: unifiAccessDefecto.crearVisitanteUnifi,
+  eliminarVisitanteUnifi: unifiAccessDefecto.eliminarVisitanteUnifi,
+  generarQrVisitanteUnifi: unifiAccessDefecto.generarQrVisitanteUnifi,
+  guardarVisitaConQrEnBd: eventosRostroDefecto.guardarVisitaConQrEnBd,
+};
 
 const ESTADOS_ACTIVOS_VISITANTE = [
+  'ESPERANDO_FORMULARIO',
   'ESPERANDO_ANFITRION',
   'ELIGIENDO_ANFITRION',
   'ESPERANDO_MOTIVO',
   'PENDIENTE_APROBACION',
   'APROBADA',
-];
-
-const ESTADOS_BORRADOR_ANFITRION = [
-  'ANFITRION_ESPERANDO_NOMBRE',
-  'ANFITRION_ESPERANDO_MOTIVO',
 ];
 
 const MAX_IDS_DEDUP = 500;
@@ -55,15 +62,39 @@ const resolverTelefonoAnfitrion = (empleado) => {
 };
 
 /**
- * Busca si el teléfono remitente pertenece a un Empleado registrado (id_rol = 2)
- * comparando los últimos 10 dígitos del número.
+ * Busca si el teléfono remitente pertenece a un responsable de Dirección activa
+ * o a un Empleado registrado (id_rol = 2), comparando los últimos 10 dígitos.
  */
 const buscarEmpleadoPorTelefono = async (pool, telefono) => {
   const ult10 = whatsappApiDefecto.normalizarUltimos10Digitos(telefono);
   if (ult10.length < 7) return null;
 
+  try {
+    const [filasDir] = await pool.query(
+      `SELECT id_direccion, nombre_direccion, responsable_nombre, telefono_aprobacion
+       FROM direcciones
+       WHERE activa = 1
+         AND telefono_aprobacion IS NOT NULL
+         AND RIGHT(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(telefono_aprobacion, ' ', ''), '-', ''), '+', ''), '(', ''), ')', ''), 10) = ?
+       LIMIT 1`,
+      [ult10]
+    );
+    if (filasDir.length > 0) {
+      const dir = filasDir[0];
+      return {
+        id_direccion: dir.id_direccion,
+        cedula: `DIR-${dir.id_direccion}`,
+        nombre_completo: dir.nombre_direccion,
+        responsable_nombre: dir.responsable_nombre || dir.nombre_direccion,
+        telefono: dir.telefono_aprobacion,
+      };
+    }
+  } catch {
+    // Si la tabla direcciones aún no existe en entornos de prueba mock, continuar a personas
+  }
+
   const [filas] = await pool.query(
-    `SELECT cedula, nombre_completo, telefono
+    `SELECT cedula, nombre_completo, telefono, eps, arl
      FROM personas
      WHERE id_rol = 2
        AND telefono IS NOT NULL
@@ -75,73 +106,250 @@ const buscarEmpleadoPorTelefono = async (pool, telefono) => {
   return filas[0] || null;
 };
 
-const enviarMenuAnfitrion = async (empleado, telefonoRemitente, clienteWa) => {
+const generarYEnviarEnlacePreaprobado = async (
+  pool,
+  empleado,
+  telefonoRemitente,
+  clienteWa,
+  rolInvitado = 1
+) => {
+  const tokenFormulario = crypto.randomBytes(24).toString('hex');
+  const horasExp = obtenerHorasExpiracionAnfitrion();
+
+  const [resInsert] = await pool.query(
+    `INSERT INTO solicitudes_visita_whatsapp (
+      origen, rol_invitado, telefono_visitante, id_direccion, cedula_anfitrion, nombre_anfitrion,
+      telefono_anfitrion, estado, token_formulario, token_expira_en
+    ) VALUES ('ANFITRION', ?, NULL, ?, ?, ?, ?, 'APROBADA', ?, DATE_ADD(NOW(), INTERVAL ? HOUR))`,
+    [
+      rolInvitado,
+      empleado.id_direccion || null,
+      empleado.cedula,
+      empleado.nombre_completo,
+      telefonoRemitente,
+      tokenFormulario,
+      horasExp,
+    ]
+  );
+
+  const idSolicitud = resInsert?.insertId || '';
+  const urlFormulario = `${obtenerUrlPublicaApp()}/registro-visita/${tokenFormulario}`;
   const primerNombre = String(empleado?.nombre_completo || 'Empleado').trim().split(/\s+/)[0];
-  await clienteWa.enviarBotonesWhatsapp(
+
+  await clienteWa.enviarTextoWhatsapp(
     telefonoRemitente,
     `¡Hola ${primerNombre}! 👋\n` +
-      'Como empleado anfitrión de Lira Seguridad puedes generar un enlace de invitación preaprobado para reenviar a tu invitado.\n\n' +
-      '¿Qué deseas hacer?',
-    [
-      { id: 'invitar_visitante', title: 'Visitante' },
-      { id: 'invitar_proveedor', title: 'Proveedor' },
-      { id: 'modo_visitante', title: 'Modo Visitante' },
-    ]
+      `✅ Enlace preaprobado generado (#${idSolicitud})\n` +
+      `⏰ Vigencia: ${horasExp} horas (un solo uso).\n\n` +
+      'Reenvía el siguiente mensaje a tu invitado 👇'
+  );
+
+  await clienteWa.enviarTextoWhatsapp(
+    telefonoRemitente,
+    `¡Hola! 👋\n` +
+      `${empleado.nombre_completo} te ha invitado a las instalaciones de Lira Seguridad.\n\n` +
+      'Completa tus datos en este enlace para generar tu código QR de ingreso:\n' +
+      `${urlFormulario}`,
+    { previewUrl: true }
   );
 };
 
-const notificarAnfitrionSolicitud = async (pool, solicitud, motivo, clienteWa) => {
-  await pool.query(
-    `UPDATE solicitudes_visita_whatsapp
-     SET motivo = ?, estado = 'PENDIENTE_APROBACION'
-     WHERE id_solicitud = ?`,
-    [motivo, solicitud.id_solicitud]
-  );
-
+/**
+ * Envía al WhatsApp del anfitrión la solicitud con botones Aprobar / Rechazar
+ * una vez que el visitante espontáneo completó el formulario web.
+ */
+const notificarAnfitrionSolicitudFormulario = async (
+  { idSolicitud, nombreAnfitrion, telefonoAnfitrion, datosVisitante, motivo },
+  clienteWa = whatsappApiDefecto
+) => {
+  const etiquetaRol = Number(datosVisitante?.id_rol) === 3 ? 'Proveedor' : 'Visitante';
   const textoAnfitrion =
-    `🔔 Nueva solicitud de visita (#${solicitud.id_solicitud})\n\n` +
-    `🏢 Anfitrión: ${solicitud.nombre_anfitrion}\n` +
-    `👤 Visitante: ${solicitud.nombre_whatsapp_visitante || 'Visitante'} (+${solicitud.telefono_visitante})\n` +
-    `📝 Motivo: ${motivo}\n\n` +
-    '¿Autorizas el ingreso para enviarle el formulario de registro y generar su código QR?';
+    `🔔 Nueva solicitud de visita (#${idSolicitud})\n\n` +
+    `🏢 Anfitrión: ${nombreAnfitrion}\n` +
+    `👤 ${etiquetaRol}: ${datosVisitante?.nombre_completo || 'Visitante'} (C.C. ${datosVisitante?.cedula || '--'})\n` +
+    `📱 Celular: ${datosVisitante?.telefono || '--'}\n` +
+    `📝 Motivo: ${motivo || 'Visita'}\n\n` +
+    '¿Autorizas el ingreso para generar y enviarle su código QR?';
 
-  try {
-    await clienteWa.enviarBotonesWhatsapp(solicitud.telefono_anfitrion, textoAnfitrion, [
-      { id: `aprobar_${solicitud.id_solicitud}`, title: '✅ Aprobar visita' },
-      { id: `rechazar_${solicitud.id_solicitud}`, title: '❌ Rechazar' },
-    ]);
-  } catch (errorEnvioAnfitrion) {
-    console.error(
-      `[WhatsApp Bot] No se pudo notificar al anfitrión (${solicitud.telefono_anfitrion}):`,
-      errorEnvioAnfitrion.message
+  await clienteWa.enviarBotonesWhatsapp(telefonoAnfitrion, textoAnfitrion, [
+    { id: `aprobar_${idSolicitud}`, title: '✅ Aprobar visita' },
+    { id: `rechazar_${idSolicitud}`, title: '❌ Rechazar' },
+  ]);
+};
+
+/**
+ * Crea el visitante temporal en UniFi Access, emite el QR PNG, persiste la transacción en MySQL
+ * y envía el QR por WhatsApp al visitante + confirmación al anfitrión.
+ */
+const emitirQrDesdeSolicitud = async (
+  pool,
+  sol,
+  datosVisitante,
+  clienteWa = whatsappApiDefecto,
+  serviciosUnifi = serviciosUnifiDefecto
+) => {
+  const configUnifi = serviciosUnifi.obtenerConfiguracionUnifi();
+  const puertasSeleccionadas = configUnifi.puertasVisitante || [];
+  if (puertasSeleccionadas.length < 2) {
+    const err = new Error(
+      'No hay suficientes puertas configuradas en el servidor (UNIFI_PUERTAS_VISITANTE) para generar el QR.'
     );
-    const pista24h =
-      errorEnvioAnfitrion.codigoMeta === 131047
-        ? ' (El anfitrión debe haber enviado un mensaje al bot en las últimas 24h en modo prueba).'
-        : '';
-    await clienteWa.enviarTextoWhatsapp(
-      solicitud.telefono_visitante,
-      `⚠️ No se pudo contactar por WhatsApp a ${solicitud.nombre_anfitrion} en este momento${pista24h}\n` +
-        'Por favor avísale en recepción o intenta nuevamente escribiendo "cancelar".'
-    );
-    return;
+    err.codigoHttp = 500;
+    throw err;
   }
 
-  await clienteWa.enviarTextoWhatsapp(
-    solicitud.telefono_visitante,
-    `⏳ Solicitud enviada a ${solicitud.nombre_anfitrion}.\n` +
-      'Apenas apruebe tu visita, te enviaré aquí el enlace del formulario para generar tu código QR.'
+  const nombreLimpio = String(datosVisitante.nombre_completo || '').trim();
+  const cedulaLimpia = String(datosVisitante.cedula || '').trim();
+  const telefonoLimpio = String(datosVisitante.telefono || '').trim();
+  const epsLimpia = String(datosVisitante.eps || '').trim();
+  const arlLimpia = String(datosVisitante.arl || '').trim();
+  const rhLimpio = String(datosVisitante.rh || '').trim().toUpperCase();
+  const idRolFinal = Number(datosVisitante.id_rol) === 3 ? 3 : 1;
+  const telefonoDestinoVisitante =
+    whatsappApiDefecto.normalizarTelefonoWhatsapp(sol.telefono_visitante || '') ||
+    whatsappApiDefecto.normalizarTelefonoWhatsapp(telefonoLimpio);
+
+  const { nombres, apellidos } = serviciosUnifi.dividirNombreCompleto(nombreLimpio);
+  const duracionVigencia = Math.max(
+    Number(process.env.WHATSAPP_QR_VENTANA_SEGUNDOS) || 28800,
+    300
   );
+  // 0 = accesos ilimitados durante toda la ventana de tiempo (por defecto 8 horas)
+  const limiteUsos =
+    process.env.WHATSAPP_QR_MAX_USOS !== undefined && process.env.WHATSAPP_QR_MAX_USOS !== ''
+      ? Math.max(Number(process.env.WHATSAPP_QR_MAX_USOS) || 0, 0)
+      : 0;
+  const motivoBase = String(sol.motivo || datosVisitante.motivo || '').trim();
+  const motivoRegistro = motivoBase
+    ? `${motivoBase} (Anfitrión: ${sol.nombre_anfitrion})`
+    : `Visita a ${sol.nombre_anfitrion}`;
+
+  const visitanteUnifi = await serviciosUnifi.crearVisitanteUnifi({
+    nombres,
+    apellidos,
+    motivo: motivoRegistro,
+    telefono: telefonoLimpio,
+    doorIds: puertasSeleccionadas,
+    ventanaSegundos: duracionVigencia,
+  });
+
+  let qrGenerado;
+  let idRegistro;
+  let idQr;
+  try {
+    qrGenerado = await serviciosUnifi.generarQrVisitanteUnifi(visitanteUnifi.visitorId);
+    const guardado = await serviciosUnifi.guardarVisitaConQrEnBd(pool, {
+      datosPersona: {
+        cedula: cedulaLimpia,
+        nombre_completo: nombreLimpio,
+        telefono: telefonoLimpio,
+        eps: epsLimpia,
+        arl: arlLimpia,
+        rh: rhLimpio || null,
+        id_rol: idRolFinal,
+      },
+      motivo: motivoRegistro,
+      visitanteUnifi,
+      limiteUsos,
+      qrBase64: qrGenerado.base64DataUrl,
+      idSolicitudWhatsapp: sol.id_solicitud,
+      telefonoWhatsappVisitante: telefonoDestinoVisitante,
+    });
+    idRegistro = guardado.idRegistro;
+    idQr = guardado.idQr;
+  } catch (errorPosteriorAUnifi) {
+    await serviciosUnifi.eliminarVisitanteUnifi(visitanteUnifi.visitorId, true).catch(() => {});
+    throw errorPosteriorAUnifi;
+  }
+
+  let whatsappEnviado = false;
+  let motivoWhatsapp = null;
+  if (
+    typeof clienteWa.whatsappConfigurado === 'function'
+      ? clienteWa.whatsappConfigurado()
+      : true
+  ) {
+    if (telefonoDestinoVisitante && !visitanteUnifi.simulado) {
+      try {
+        const horaFin = new Date(Number(visitanteUnifi.finTimestamp) * 1000).toLocaleTimeString(
+          'es-CO',
+          { hour: '2-digit', minute: '2-digit' }
+        );
+        await clienteWa.enviarImagenQrWhatsapp(
+          telefonoDestinoVisitante,
+          qrGenerado.bufferPng,
+          `🎫 Pase de ingreso QR — ${nombreLimpio}\n` +
+            `👤 Anfitrión: ${sol.nombre_anfitrion}\n` +
+            `⏰ Válido hasta: ${horaFin} (Horario hábil: 7:00 a.m.–12:00 p.m. y 2:00 p.m.–5:00 p.m.)\n` +
+            'Presenta este código frente al lector de entrada.'
+        );
+        whatsappEnviado = true;
+      } catch (errWaFoto) {
+        const plantillaQr = String(process.env.WHATSAPP_TEMPLATE_QR || '').trim();
+        if (
+          errWaFoto.codigoMeta === 131047 &&
+          plantillaQr &&
+          typeof clienteWa.enviarPlantillaWhatsapp === 'function'
+        ) {
+          try {
+            await clienteWa.enviarPlantillaWhatsapp(telefonoDestinoVisitante, plantillaQr, {
+              idioma: 'es',
+            });
+            whatsappEnviado = true;
+          } catch (errPlantilla) {
+            motivoWhatsapp = 'ventana_24h';
+            console.warn(
+              '[WhatsApp Bot] No se pudo enviar plantilla de respaldo al visitante:',
+              errPlantilla.message
+            );
+          }
+        } else {
+          motivoWhatsapp = errWaFoto.codigoMeta === 131047 ? 'ventana_24h' : 'error_envio';
+          console.warn(
+            '[WhatsApp Bot] No se pudo enviar la imagen del QR al visitante:',
+            errWaFoto.message
+          );
+        }
+      }
+    }
+
+    if (sol.telefono_anfitrion) {
+      const etiquetaRol = idRolFinal === 3 ? 'Proveedor' : 'Visitante';
+      await clienteWa
+        .enviarTextoWhatsapp(
+          sol.telefono_anfitrion,
+          `🎫 ${nombreLimpio} (${etiquetaRol}, C.C. ${cedulaLimpia}, Tel. ${telefonoLimpio}) tiene su código QR de ingreso activo.`
+        )
+        .catch(() => {});
+    }
+  }
+
+  return {
+    id_registro: idRegistro,
+    id_qr: idQr,
+    origen: sol.origen || 'VISITANTE',
+    rol_invitado: idRolFinal,
+    cedula: cedulaLimpia,
+    nombre_completo: nombreLimpio,
+    motivo: motivoBase || 'Visita autorizada',
+    inicio_timestamp: visitanteUnifi.inicioTimestamp,
+    fin_timestamp: visitanteUnifi.finTimestamp,
+    max_usos: limiteUsos,
+    qr_base64: qrGenerado.base64DataUrl,
+    simulado: Boolean(visitanteUnifi.simulado),
+    whatsapp: { enviado: whatsappEnviado, motivo: motivoWhatsapp },
+  };
 };
 
 const manejarRespuestaInteractiva = async (
   pool,
   { telefonoRemitente, nombreRemitente, replyId },
-  clienteWa
+  clienteWa,
+  serviciosUnifi = serviciosUnifiDefecto
 ) => {
   const data = String(replyId || '').trim();
 
-  // 1) Aprobación o rechazo por parte del anfitrión (flujo visitante espontáneo)
+  // 1) Aprobación o rechazo por parte del anfitrión (tras el visitante llenar el formulario)
   const matchDecision = /^(aprobar|rechazar)_(\d+)$/.exec(data);
   if (matchDecision) {
     const accion = matchDecision[1];
@@ -162,10 +370,35 @@ const manejarRespuestaInteractiva = async (
     const ult10Respaldo = whatsappApiDefecto.normalizarUltimos10Digitos(obtenerTelefonoRespaldo());
     const admins = obtenerAdminsTelefonos();
 
-    const autorizado =
+    let autorizado =
       (ult10Remitente && ult10Remitente === ult10Anfitrion) ||
       (ult10Remitente && ult10Respaldo && ult10Remitente === ult10Respaldo) ||
       (ult10Remitente && admins.has(ult10Remitente));
+
+    if (!autorizado && sol.id_direccion && ult10Remitente.length >= 7) {
+      try {
+        const [filasRespDir] = await pool.query(
+          `SELECT p.telefono
+           FROM direccion_responsables dr
+           INNER JOIN personas p ON dr.cedula = p.cedula
+           WHERE dr.id_direccion = ? AND p.telefono IS NOT NULL`,
+          [sol.id_direccion]
+        );
+        const [filasDirTel] = await pool.query(
+          'SELECT telefono_aprobacion FROM direcciones WHERE id_direccion = ? LIMIT 1',
+          [sol.id_direccion]
+        );
+        const telefonosDir = [
+          ...filasRespDir.map((r) => r.telefono),
+          ...(filasDirTel.length > 0 ? [filasDirTel[0].telefono_aprobacion] : []),
+        ];
+        autorizado = telefonosDir.some(
+          (tel) => whatsappApiDefecto.normalizarUltimos10Digitos(tel || '') === ult10Remitente
+        );
+      } catch {
+        // Si la tabla aún no existe en entornos de prueba mock, mantener resultado previo
+      }
+    }
 
     if (!autorizado) {
       await clienteWa.enviarTextoWhatsapp(
@@ -184,9 +417,35 @@ const manejarRespuestaInteractiva = async (
     }
 
     if (accion === 'aprobar') {
-      const tokenFormulario = crypto.randomBytes(24).toString('hex');
-      const minutosExp = obtenerMinutosExpiracionFormulario();
+      let datosVisitante = null;
+      try {
+        datosVisitante = sol.datos_visitante_json ? JSON.parse(sol.datos_visitante_json) : null;
+      } catch {
+        datosVisitante = null;
+      }
 
+      if (datosVisitante && datosVisitante.cedula && datosVisitante.nombre_completo) {
+        try {
+          await emitirQrDesdeSolicitud(
+            pool,
+            { ...sol, telefono_anfitrion: telefonoRemitente || sol.telefono_anfitrion },
+            datosVisitante,
+            clienteWa,
+            serviciosUnifi
+          );
+        } catch (errorEmision) {
+          console.error('[WhatsApp Bot] Error emitiendo QR tras aprobación:', errorEmision.message);
+          await clienteWa.enviarTextoWhatsapp(
+            telefonoRemitente,
+            `⚠️ Se intentó aprobar la visita #${idSolicitud}, pero ocurrió un error al generar el QR en UniFi: ${errorEmision.message}`
+          );
+        }
+        return;
+      }
+
+      // Respaldo de compatibilidad si existiera una solicitud previa sin datos_visitante_json
+      const tokenFormulario = sol.token_formulario || crypto.randomBytes(24).toString('hex');
+      const minutosExp = obtenerMinutosExpiracionFormulario();
       await pool.query(
         `UPDATE solicitudes_visita_whatsapp
          SET estado = 'APROBADA',
@@ -195,22 +454,14 @@ const manejarRespuestaInteractiva = async (
          WHERE id_solicitud = ?`,
         [tokenFormulario, minutosExp, idSolicitud]
       );
-
       const urlFormulario = `${obtenerUrlPublicaApp()}/registro-visita/${tokenFormulario}`;
-
       await clienteWa.enviarTextoWhatsapp(
         telefonoRemitente,
-        `✅ Visita #${idSolicitud} aprobada (${nombreRemitente || sol.nombre_anfitrion}).\n` +
-          `👤 Visitante: ${sol.nombre_whatsapp_visitante || 'Visitante'}\n` +
-          `📝 Motivo: ${sol.motivo || 'Visita autorizada'}\n` +
-          'Ya enviamos el formulario de registro al visitante.'
+        `✅ Visita #${idSolicitud} aprobada (${nombreRemitente || sol.nombre_anfitrion}).`
       );
-
       await clienteWa.enviarTextoWhatsapp(
         sol.telefono_visitante,
-        `✅ ¡Tu visita con ${sol.nombre_anfitrion} fue aprobada!\n\n` +
-          `Completa tus datos en el siguiente enlace para generar tu código QR de ingreso (válido por ${minutosExp} minutos, un solo uso):\n\n` +
-          `${urlFormulario}`,
+        `✅ ¡Tu visita con ${sol.nombre_anfitrion} fue aprobada!\nCompleta tus datos aquí:\n${urlFormulario}`,
         { previewUrl: true }
       );
       return;
@@ -226,81 +477,17 @@ const manejarRespuestaInteractiva = async (
       `❌ Visita #${idSolicitud} rechazada.\n` +
         `👤 Visitante: ${sol.nombre_whatsapp_visitante || 'Visitante'}`
     );
-    await clienteWa.enviarTextoWhatsapp(
-      sol.telefono_visitante,
-      `❌ Tu solicitud de visita con ${sol.nombre_anfitrion} no fue autorizada.\n` +
-        'Si necesitas intentarlo con otra persona, escribe "Hola".'
-    );
-    return;
-  }
-
-  // 2) Visitante eligiendo un anfitrión de la lista de coincidencias
-  const matchElegir = /^elegir_(\d+)_(\d+)$/.exec(data);
-  if (matchElegir) {
-    const idSolicitud = Number(matchElegir[1]);
-    const indice = Number(matchElegir[2]);
-
-    const [filas] = await pool.query(
-      'SELECT * FROM solicitudes_visita_whatsapp WHERE id_solicitud = ? LIMIT 1',
-      [idSolicitud]
-    );
-    if (filas.length === 0) {
-      await clienteWa.enviarTextoWhatsapp(telefonoRemitente, 'Solicitud no encontrada.');
-      return;
-    }
-
-    const sol = filas[0];
-    if (
-      String(sol.telefono_visitante) !== String(telefonoRemitente) ||
-      sol.estado !== 'ELIGIENDO_ANFITRION'
-    ) {
-      await clienteWa.enviarTextoWhatsapp(telefonoRemitente, 'Esta selección ya no está vigente.');
-      return;
-    }
-
-    let candidatos = [];
-    try {
-      candidatos = JSON.parse(sol.candidatos_json || '[]');
-    } catch {
-      candidatos = [];
-    }
-
-    const elegido = candidatos[indice];
-    if (!elegido) {
-      await clienteWa.enviarTextoWhatsapp(telefonoRemitente, 'Opción inválida.');
-      return;
-    }
-
-    const telefonoAnfitrion = resolverTelefonoAnfitrion(elegido);
-    if (!telefonoAnfitrion) {
+    if (sol.telefono_visitante) {
       await clienteWa.enviarTextoWhatsapp(
-        telefonoRemitente,
-        `⚠️ ${elegido.nombre_completo} no tiene número de celular registrado para recibir aprobaciones por WhatsApp.\n` +
-          'Intenta con otro anfitrión o solicita ayuda en recepción.'
+        sol.telefono_visitante,
+        `❌ Tu solicitud de visita con ${sol.nombre_anfitrion} no fue autorizada.\n` +
+          'Si necesitas intentarlo con otra persona, escribe "Hola".'
       );
-      await pool.query(
-        "UPDATE solicitudes_visita_whatsapp SET estado = 'ESPERANDO_ANFITRION', candidatos_json = NULL WHERE id_solicitud = ?",
-        [idSolicitud]
-      );
-      return;
     }
-
-    await pool.query(
-      `UPDATE solicitudes_visita_whatsapp
-       SET cedula_anfitrion = ?, nombre_anfitrion = ?, telefono_anfitrion = ?,
-           candidatos_json = NULL, estado = 'ESPERANDO_MOTIVO'
-       WHERE id_solicitud = ?`,
-      [elegido.cedula, elegido.nombre_completo, telefonoAnfitrion, idSolicitud]
-    );
-
-    await clienteWa.enviarTextoWhatsapp(
-      telefonoRemitente,
-      `👤 Anfitrión seleccionado: ${elegido.nombre_completo}\n📝 ¿Cuál es el motivo de tu visita?`
-    );
     return;
   }
 
-  // 3) Empleado eligiendo tipo de invitación en el Flujo Anfitrión
+  // 2) Compatibilidad con botones previos de invitación -> genera enlace preaprobado al instante
   if (data === 'invitar_visitante' || data === 'invitar_proveedor') {
     const empleado = await buscarEmpleadoPorTelefono(pool, telefonoRemitente);
     if (!empleado) {
@@ -312,164 +499,7 @@ const manejarRespuestaInteractiva = async (
     }
 
     const rolInvitado = data === 'invitar_proveedor' ? 3 : 1;
-    const etiquetaRol = rolInvitado === 3 ? 'Proveedor' : 'Visitante';
-
-    await pool.query(
-      `UPDATE solicitudes_visita_whatsapp
-       SET estado = 'EXPIRADA'
-       WHERE telefono_anfitrion = ? AND origen = 'ANFITRION' AND estado IN (?, ?)`,
-      [telefonoRemitente, ...ESTADOS_BORRADOR_ANFITRION]
-    );
-    await pool.query(
-      `UPDATE solicitudes_visita_whatsapp
-       SET estado = 'EXPIRADA'
-       WHERE telefono_visitante = ? AND origen = 'VISITANTE' AND estado IN (?, ?, ?, ?, ?)`,
-      [telefonoRemitente, ...ESTADOS_ACTIVOS_VISITANTE]
-    );
-
-    await pool.query(
-      `INSERT INTO solicitudes_visita_whatsapp (
-        origen, rol_invitado, telefono_visitante, cedula_anfitrion, nombre_anfitrion, telefono_anfitrion, estado
-      ) VALUES ('ANFITRION', ?, NULL, ?, ?, ?, 'ANFITRION_ESPERANDO_NOMBRE')`,
-      [rolInvitado, empleado.cedula, empleado.nombre_completo, telefonoRemitente]
-    );
-
-    await clienteWa.enviarTextoWhatsapp(
-      telefonoRemitente,
-      `Perfecto, crearemos una invitación preaprobada de tipo *${etiquetaRol}*.\n\n` +
-        `👤 ¿Cuál es el nombre completo del ${etiquetaRol.toLowerCase()}?`
-    );
-    return;
-  }
-
-  // 4) Empleado optando por entrar al flujo normal de visitante espontáneo
-  if (data === 'modo_visitante') {
-    await pool.query(
-      `UPDATE solicitudes_visita_whatsapp
-       SET estado = 'EXPIRADA'
-       WHERE telefono_anfitrion = ? AND origen = 'ANFITRION' AND estado IN (?, ?)`,
-      [telefonoRemitente, ...ESTADOS_BORRADOR_ANFITRION]
-    );
-    await pool.query(
-      `UPDATE solicitudes_visita_whatsapp
-       SET estado = 'EXPIRADA'
-       WHERE telefono_visitante = ? AND origen = 'VISITANTE' AND estado IN (?, ?, ?, ?, ?)`,
-      [telefonoRemitente, ...ESTADOS_ACTIVOS_VISITANTE]
-    );
-
-    await pool.query(
-      `INSERT INTO solicitudes_visita_whatsapp (
-        origen, rol_invitado, telefono_visitante, nombre_whatsapp_visitante, estado
-      ) VALUES ('VISITANTE', 1, ?, ?, 'ESPERANDO_ANFITRION')`,
-      [telefonoRemitente, nombreRemitente || 'Visitante']
-    );
-
-    await clienteWa.enviarTextoWhatsapp(
-      telefonoRemitente,
-      'Has entrado en modo visitante.\n\n' +
-        '👤 ¿A qué empleado de la empresa vienes a visitar? (Escribe su nombre o apellido)'
-    );
-  }
-};
-
-const manejarFlujoAnfitrionTexto = async (
-  pool,
-  { empleado, telefonoRemitente, textoLimpio },
-  clienteWa
-) => {
-  const [borradores] = await pool.query(
-    `SELECT *
-     FROM solicitudes_visita_whatsapp
-     WHERE telefono_anfitrion = ?
-       AND origen = 'ANFITRION'
-       AND estado IN (?, ?)
-     ORDER BY id_solicitud DESC
-     LIMIT 1`,
-    [telefonoRemitente, ...ESTADOS_BORRADOR_ANFITRION]
-  );
-
-  const esComandoMenuExplicito = /^\/?(start|menu|menú)$/i.test(textoLimpio);
-  const esSaludoOInvitar = /^\/?(start|hola|inicio|menu|menú|invitar|visita|buenas|buenos\s+dias|buenas\s+tardes|buenas\s+noches)$/i.test(
-    textoLimpio
-  );
-
-  if (borradores.length === 0 || esComandoMenuExplicito || (esSaludoOInvitar && borradores[0].estado !== 'ANFITRION_ESPERANDO_MOTIVO')) {
-    if (borradores.length > 0) {
-      await pool.query(
-        "UPDATE solicitudes_visita_whatsapp SET estado = 'EXPIRADA' WHERE id_solicitud = ?",
-        [borradores[0].id_solicitud]
-      );
-    }
-    await enviarMenuAnfitrion(empleado, telefonoRemitente, clienteWa);
-    return;
-  }
-
-  const borrador = borradores[0];
-  const etiquetaRol = Number(borrador.rol_invitado) === 3 ? 'Proveedor' : 'Visitante';
-
-  if (borrador.estado === 'ANFITRION_ESPERANDO_NOMBRE') {
-    if (textoLimpio.length < 2) {
-      await clienteWa.enviarTextoWhatsapp(
-        telefonoRemitente,
-        `Por favor escribe el nombre completo del ${etiquetaRol.toLowerCase()} (mínimo 2 caracteres).`
-      );
-      return;
-    }
-
-    const nombreInvitado = textoLimpio.slice(0, 120);
-    await pool.query(
-      `UPDATE solicitudes_visita_whatsapp
-       SET nombre_whatsapp_visitante = ?, estado = 'ANFITRION_ESPERANDO_MOTIVO'
-       WHERE id_solicitud = ?`,
-      [nombreInvitado, borrador.id_solicitud]
-    );
-
-    await clienteWa.enviarTextoWhatsapp(
-      telefonoRemitente,
-      `👤 ${etiquetaRol}: *${nombreInvitado}*\n` +
-        '📝 ¿Cuál es el motivo de la visita? (o escribe *Omitir* para dejar "Visita programada")'
-    );
-    return;
-  }
-
-  if (borrador.estado === 'ANFITRION_ESPERANDO_MOTIVO') {
-    const motivoFinal = /^omitir$/i.test(textoLimpio)
-      ? 'Visita programada'
-      : textoLimpio.slice(0, 250);
-
-    const tokenFormulario = crypto.randomBytes(24).toString('hex');
-    const horasExp = obtenerHorasExpiracionAnfitrion();
-
-    await pool.query(
-      `UPDATE solicitudes_visita_whatsapp
-       SET motivo = ?,
-           estado = 'APROBADA',
-           token_formulario = ?,
-           token_expira_en = DATE_ADD(NOW(), INTERVAL ? HOUR)
-       WHERE id_solicitud = ?`,
-      [motivoFinal, tokenFormulario, horasExp, borrador.id_solicitud]
-    );
-
-    const urlFormulario = `${obtenerUrlPublicaApp()}/registro-visita/${tokenFormulario}`;
-    const nombreInvitado = borrador.nombre_whatsapp_visitante || etiquetaRol;
-
-    await clienteWa.enviarTextoWhatsapp(
-      telefonoRemitente,
-      `✅ Invitación preaprobada creada (#${borrador.id_solicitud})\n` +
-        `👤 ${etiquetaRol}: ${nombreInvitado}\n` +
-        `📝 Motivo: ${motivoFinal}\n` +
-        `⏰ Vigencia del enlace: ${horasExp} horas (un solo uso).\n\n` +
-        'Reenvía el siguiente mensaje a tu invitado 👇'
-    );
-
-    await clienteWa.enviarTextoWhatsapp(
-      telefonoRemitente,
-      `¡Hola ${nombreInvitado}! 👋\n` +
-        `${empleado.nombre_completo} te ha invitado a visitar Lira Seguridad (${motivoFinal}).\n\n` +
-        'Completa tus datos en este enlace para generar tu código QR de ingreso:\n' +
-        `${urlFormulario}`,
-      { previewUrl: true }
-    );
+    await generarYEnviarEnlacePreaprobado(pool, empleado, telefonoRemitente, clienteWa, rolInvitado);
   }
 };
 
@@ -481,18 +511,12 @@ const manejarMensajeTexto = async (
   const textoLimpio = String(texto || '').trim();
   const nombrePerfil = nombreRemitente || 'Visitante';
 
-  // 1) Cancelar / reiniciar cualquier flujo activo (anfitrión o visitante)
+  // 1) Cancelar / reiniciar solicitud activa del visitante
   if (/^\/?(cancelar|reiniciar)\b/i.test(textoLimpio)) {
     await pool.query(
       `UPDATE solicitudes_visita_whatsapp
        SET estado = 'EXPIRADA'
-       WHERE telefono_anfitrion = ? AND origen = 'ANFITRION' AND estado IN (?, ?)`,
-      [telefonoRemitente, ...ESTADOS_BORRADOR_ANFITRION]
-    );
-    await pool.query(
-      `UPDATE solicitudes_visita_whatsapp
-       SET estado = 'EXPIRADA'
-       WHERE telefono_visitante = ? AND origen = 'VISITANTE' AND estado IN (?, ?, ?, ?, ?)`,
+       WHERE telefono_visitante = ? AND origen = 'VISITANTE' AND estado IN (?, ?, ?, ?, ?, ?)`,
       [telefonoRemitente, ...ESTADOS_ACTIVOS_VISITANTE]
     );
     await clienteWa.enviarTextoWhatsapp(
@@ -503,194 +527,79 @@ const manejarMensajeTexto = async (
   }
 
   // 2) Enrutamiento dual: verificar si el remitente es Empleado registrado (id_rol = 2)
-  const empleado = await buscarEmpleadoPorTelefono(pool, telefonoRemitente);
+  // Atajo: si un empleado escribe "visitante" o "/visitante", se trata como visitante externo para pruebas
+  const forzarModoVisitante = /^\/?visitante$/i.test(textoLimpio);
+  const empleado = forzarModoVisitante
+    ? null
+    : await buscarEmpleadoPorTelefono(pool, telefonoRemitente);
+  if (empleado) {
+    await generarYEnviarEnlacePreaprobado(pool, empleado, telefonoRemitente, clienteWa, 1);
+    return;
+  }
 
-  // Buscar si tiene una sesión activa de visitante espontáneo
+  // 3) Flujo Visitante Espontáneo: 1 solo paso en WhatsApp -> envía el enlace directo al formulario
   const [activasVisitante] = await pool.query(
     `SELECT *
      FROM solicitudes_visita_whatsapp
      WHERE telefono_visitante = ?
        AND origen = 'VISITANTE'
-       AND estado IN (?, ?, ?, ?, ?)
+       AND estado IN (?, ?, ?, ?, ?, ?)
      ORDER BY id_solicitud DESC
      LIMIT 1`,
     [telefonoRemitente, ...ESTADOS_ACTIVOS_VISITANTE]
   );
 
-  const esSaludoOInicio = /^\/?(start|hola|inicio|menu|invitar|buenas|buenos\s+dias|buenas\s+tardes|buenas\s+noches|visita)$/i.test(
+  const esReinicio = /^\/?(start|hola|inicio|buenas|buenos\s+dias|buenas\s+tardes|buenas\s+noches|visita|visitante)$/i.test(
     textoLimpio
   );
 
-  // Si es Empleado: priorizar borrador activo de anfitrión sobre cualquier sesión previa de visitante
-  if (empleado) {
-    const [borradoresAnfitrion] = await pool.query(
-      `SELECT id_solicitud
-       FROM solicitudes_visita_whatsapp
-       WHERE telefono_anfitrion = ?
-         AND origen = 'ANFITRION'
-         AND estado IN (?, ?)
-       ORDER BY id_solicitud DESC
-       LIMIT 1`,
-      [telefonoRemitente, ...ESTADOS_BORRADOR_ANFITRION]
-    );
-
-    const enFlujoVisitanteActivo =
-      borradoresAnfitrion.length === 0 &&
-      activasVisitante.length > 0 &&
-      activasVisitante[0].estado !== 'APROBADA' &&
-      !esSaludoOInicio;
-
-    if (!enFlujoVisitanteActivo) {
-      await manejarFlujoAnfitrionTexto(
-        pool,
-        { empleado, telefonoRemitente, textoLimpio },
-        clienteWa
+  if (activasVisitante.length > 0 && !esReinicio) {
+    const sol = activasVisitante[0];
+    if (sol.estado === 'PENDIENTE_APROBACION') {
+      await clienteWa.enviarTextoWhatsapp(
+        telefonoRemitente,
+        `⏳ Tu solicitud aún está esperando la aprobación de ${sol.nombre_anfitrion}. ` +
+          'Te enviaremos tu código QR apenas responda (escribe "cancelar" para iniciar otra solicitud).'
+      );
+      return;
+    }
+    if (sol.estado === 'ESPERANDO_FORMULARIO' && sol.token_formulario) {
+      const urlFormulario = `${obtenerUrlPublicaApp()}/registro-visita/${sol.token_formulario}`;
+      await clienteWa.enviarTextoWhatsapp(
+        telefonoRemitente,
+        `Aquí tienes tu enlace de registro vigente:\n${urlFormulario}`,
+        { previewUrl: true }
       );
       return;
     }
   }
 
-  // 3) Flujo Visitante espontáneo (sin cambios en lógica de negocio)
-  if (
-    activasVisitante.length === 0 ||
-    (esSaludoOInicio && activasVisitante[0].estado !== 'ESPERANDO_MOTIVO')
-  ) {
-    if (activasVisitante.length > 0) {
-      await pool.query(
-        "UPDATE solicitudes_visita_whatsapp SET estado = 'EXPIRADA' WHERE id_solicitud = ?",
-        [activasVisitante[0].id_solicitud]
-      );
-    }
-
+  if (activasVisitante.length > 0) {
     await pool.query(
-      `INSERT INTO solicitudes_visita_whatsapp (
-        origen, rol_invitado, telefono_visitante, nombre_whatsapp_visitante, estado
-      ) VALUES ('VISITANTE', 1, ?, ?, 'ESPERANDO_ANFITRION')`,
-      [telefonoRemitente, nombrePerfil]
-    );
-
-    await clienteWa.enviarTextoWhatsapp(
-      telefonoRemitente,
-      `¡Hola ${nombrePerfil}! Bienvenido al sistema de ingreso de Lira Seguridad.\n\n` +
-        '👤 ¿A qué empleado de la empresa vienes a visitar? (Escribe su nombre o apellido)'
-    );
-    return;
-  }
-
-  const sol = activasVisitante[0];
-
-  if (sol.estado === 'ESPERANDO_ANFITRION') {
-    if (textoLimpio.length < 2) {
-      await clienteWa.enviarTextoWhatsapp(
-        telefonoRemitente,
-        'Por favor escribe al menos 2 letras del nombre o apellido de la persona a la que visitas.'
-      );
-      return;
-    }
-
-    const [coincidencias] = await pool.query(
-      `SELECT cedula, nombre_completo, telefono
-       FROM personas
-       WHERE id_rol = 2 AND nombre_completo LIKE ?
-       ORDER BY nombre_completo ASC
-       LIMIT 5`,
-      [`%${textoLimpio}%`]
-    );
-
-    if (coincidencias.length === 0) {
-      await clienteWa.enviarTextoWhatsapp(
-        telefonoRemitente,
-        `No encontré ningún empleado que coincida con "${textoLimpio}". Intenta con otro nombre o apellido (o escribe "cancelar").`
-      );
-      return;
-    }
-
-    if (coincidencias.length === 1) {
-      const emp = coincidencias[0];
-      const telefonoAnfitrion = resolverTelefonoAnfitrion(emp);
-      if (!telefonoAnfitrion) {
-        await clienteWa.enviarTextoWhatsapp(
-          telefonoRemitente,
-          `⚠️ Encontré a ${emp.nombre_completo}, pero no tiene un número de celular registrado para recibir aprobaciones por WhatsApp.\n` +
-            'Verifica el teléfono del empleado en el Dashboard o configura WHATSAPP_TELEFONO_RESPALDO.'
-        );
-        return;
-      }
-
-      await pool.query(
-        `UPDATE solicitudes_visita_whatsapp
-         SET cedula_anfitrion = ?, nombre_anfitrion = ?, telefono_anfitrion = ?, estado = 'ESPERANDO_MOTIVO'
-         WHERE id_solicitud = ?`,
-        [emp.cedula, emp.nombre_completo, telefonoAnfitrion, sol.id_solicitud]
-      );
-
-      await clienteWa.enviarTextoWhatsapp(
-        telefonoRemitente,
-        `👤 Anfitrión: ${emp.nombre_completo}\n📝 ¿Cuál es el motivo de tu visita?`
-      );
-      return;
-    }
-
-    // Múltiples coincidencias -> lista interactiva de WhatsApp
-    await pool.query(
-      `UPDATE solicitudes_visita_whatsapp
-       SET candidatos_json = ?, estado = 'ELIGIENDO_ANFITRION'
-       WHERE id_solicitud = ?`,
-      [JSON.stringify(coincidencias), sol.id_solicitud]
-    );
-
-    await clienteWa.enviarListaWhatsapp(
-      telefonoRemitente,
-      'Encontré varias personas con ese nombre. Selecciona de la lista a la persona a la que visitas:',
-      'Elegir anfitrión',
-      'Empleados',
-      coincidencias.map((emp, idx) => ({
-        id: `elegir_${sol.id_solicitud}_${idx}`,
-        title: emp.nombre_completo,
-        description: emp.nombre_completo.length > 24 ? emp.nombre_completo : undefined,
-      }))
-    );
-    return;
-  }
-
-  if (sol.estado === 'ELIGIENDO_ANFITRION') {
-    await clienteWa.enviarTextoWhatsapp(
-      telefonoRemitente,
-      'Por favor selecciona una persona de la lista anterior (o escribe "cancelar" para buscar otro nombre).'
-    );
-    return;
-  }
-
-  if (sol.estado === 'ESPERANDO_MOTIVO') {
-    if (textoLimpio.length < 2) {
-      await clienteWa.enviarTextoWhatsapp(
-        telefonoRemitente,
-        'Por favor indícame brevemente el motivo de tu visita.'
-      );
-      return;
-    }
-    await notificarAnfitrionSolicitud(pool, sol, textoLimpio.slice(0, 250), clienteWa);
-    return;
-  }
-
-  if (sol.estado === 'PENDIENTE_APROBACION') {
-    await clienteWa.enviarTextoWhatsapp(
-      telefonoRemitente,
-      `⏳ Tu solicitud aún está esperando la aprobación de ${sol.nombre_anfitrion}. ` +
-        'Te avisaré en cuanto responda (escribe "cancelar" si deseas iniciar otra solicitud).'
-    );
-    return;
-  }
-
-  if (sol.estado === 'APROBADA' && sol.token_formulario) {
-    const urlFormulario = `${obtenerUrlPublicaApp()}/registro-visita/${sol.token_formulario}`;
-    await clienteWa.enviarTextoWhatsapp(
-      telefonoRemitente,
-      `✅ Tu visita con ${sol.nombre_anfitrion} ya está aprobada.\n` +
-        `Completa tus datos aquí para recibir tu código QR:\n${urlFormulario}`,
-      { previewUrl: true }
+      "UPDATE solicitudes_visita_whatsapp SET estado = 'EXPIRADA' WHERE id_solicitud = ?",
+      [activasVisitante[0].id_solicitud]
     );
   }
+
+  const tokenFormulario = crypto.randomBytes(24).toString('hex');
+  const minutosExp = obtenerMinutosExpiracionFormulario();
+
+  await pool.query(
+    `INSERT INTO solicitudes_visita_whatsapp (
+      origen, rol_invitado, telefono_visitante, nombre_whatsapp_visitante,
+      estado, token_formulario, token_expira_en
+    ) VALUES ('VISITANTE', 1, ?, ?, 'ESPERANDO_FORMULARIO', ?, DATE_ADD(NOW(), INTERVAL ? MINUTE))`,
+    [telefonoRemitente, nombrePerfil, tokenFormulario, minutosExp]
+  );
+
+  const urlFormulario = `${obtenerUrlPublicaApp()}/registro-visita/${tokenFormulario}`;
+  await clienteWa.enviarTextoWhatsapp(
+    telefonoRemitente,
+    `¡Hola ${nombrePerfil}! 👋 Bienvenido al sistema de ingreso de Lira Seguridad.\n\n` +
+      `Completa tus datos, selecciona a quién visitas y el motivo en el siguiente enlace (válido por ${minutosExp} minutos):\n\n` +
+      `${urlFormulario}`,
+    { previewUrl: true }
+  );
 };
 
 /**
@@ -699,7 +608,8 @@ const manejarMensajeTexto = async (
 const procesarWebhookWhatsapp = async (
   pool,
   payload,
-  clienteWa = whatsappApiDefecto
+  clienteWa = whatsappApiDefecto,
+  serviciosUnifi = serviciosUnifiDefecto
 ) => {
   if (!payload || typeof payload !== 'object' || !Array.isArray(payload.entry)) {
     return;
@@ -744,7 +654,8 @@ const procesarWebhookWhatsapp = async (
               await manejarRespuestaInteractiva(
                 pool,
                 { telefonoRemitente, nombreRemitente, replyId },
-                clienteWa
+                clienteWa,
+                serviciosUnifi
               );
             }
           } else if (mensaje.type === 'text') {
@@ -757,13 +668,13 @@ const procesarWebhookWhatsapp = async (
               );
             }
           } else if (mensaje.type === 'button') {
-            // Soporte para respuestas rápidas de plantillas (Quick Reply)
             const replyId = String(mensaje.button?.payload || '').trim();
             if (replyId) {
               await manejarRespuestaInteractiva(
                 pool,
                 { telefonoRemitente, nombreRemitente, replyId },
-                clienteWa
+                clienteWa,
+                serviciosUnifi
               );
             }
           }
@@ -786,4 +697,7 @@ module.exports = {
   procesarWebhookWhatsapp,
   limpiarCacheMensajesProcesados,
   buscarEmpleadoPorTelefono,
+  resolverTelefonoAnfitrion,
+  notificarAnfitrionSolicitudFormulario,
+  emitirQrDesdeSolicitud,
 };
