@@ -8,86 +8,54 @@
 
 .pase-tarjeta {
   width: 100%;
-  max-width: 600px;
-  background-color: #ffffff;
-  color: #111827;
-  border: 1px solid #d1d5db;
-  border-radius: 10px;
-  padding: 1.5rem 1.65rem 1.35rem;
-  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.08);
+  max-width: 420px;
+  background-color: #0057cc;
+  color: #ffffff;
+  border-radius: 18px;
+  padding: 1.5rem 1.65rem 1.75rem;
+  box-shadow: 0 12px 28px rgba(0, 87, 204, 0.28);
   box-sizing: border-box;
   font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
+  text-align: left;
 }
 
-.pase-tarjeta-top {
+/* Fila superior: Rol (izquierda) | Logo de Lira (esquina superior derecha) */
+.pase-tarjeta-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 1.25rem;
+  gap: 0.75rem;
+  margin-bottom: 1rem;
 }
 
-.pase-tarjeta-brand {
-  flex: 1;
+/* Marco de Foto grande y centrado arriba del Nombre */
+.pase-tarjeta-foto-row {
   display: flex;
-  flex-direction: column;
-  align-items: center;
-  text-align: center;
-  min-width: 0;
+  justify-content: center;
+  margin-bottom: 1.15rem;
 }
 
-.pase-tarjeta-logo {
-  width: 100%;
-  max-width: 340px;
-  max-height: 115px;
-  height: auto;
-  object-fit: contain;
-  margin-bottom: 0.55rem;
-}
-
-.pase-tarjeta-titulo {
-  margin: 0;
-  font-size: 1.6rem;
-  font-weight: 800;
-  letter-spacing: 0.08em;
-  color: #0f172a;
-  text-transform: uppercase;
-  line-height: 1.1;
-}
-
-.pase-tarjeta-fecha {
-  margin: 0.45rem 0 0;
-  font-size: 0.9rem;
-  font-weight: 600;
-  color: #1f2937;
-}
-
-.pase-tarjeta-vigencia {
-  margin: 0.2rem 0 0;
-  font-size: 0.84rem;
-  font-weight: 600;
-  color: #4b5563;
-}
-
-.pase-tarjeta-foto-col {
-  flex-shrink: 0;
-  width: 152px;
-  height: 184px;
-  border: 1.8px dashed #9ca3af;
-  border-radius: 8px;
-  background-color: #f9fafb;
+.pase-tarjeta-foto-box {
+  width: 158px;
+  height: 178px;
+  border-radius: 14px;
+  border: 2px dashed rgba(255, 255, 255, 0.6);
+  background-color: rgba(255, 255, 255, 0.12);
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  overflow: hidden;
+  gap: 0.4rem;
+  padding: 0.65rem;
   text-align: center;
-  padding: 0.4rem;
+  overflow: hidden;
+  flex-shrink: 0;
   box-sizing: border-box;
 }
 
-.pase-tarjeta-foto-col--cargada {
+.pase-tarjeta-foto-box--cargada {
   border-style: solid;
-  border-color: #cbd5e1;
+  border-color: rgba(255, 255, 255, 0.9);
   padding: 0;
 }
 
@@ -98,77 +66,114 @@
   display: block;
 }
 
-.pase-tarjeta-foto-placeholder {
-  display: flex;
-  flex-direction: column;
+.pase-tarjeta-foto-label {
+  font-size: 0.72rem;
+  font-weight: 600;
+  line-height: 1.3;
+  color: rgba(255, 255, 255, 0.9);
+}
+
+.pase-tarjeta-rol-pill {
+  display: inline-block;
+  padding: 0.25rem 0.7rem;
+  border-radius: 999px;
+  background-color: rgba(255, 255, 255, 0.16);
+  color: #ffffff;
+  font-size: 0.74rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.pase-tarjeta-logo-badge {
+  background-color: #ffffff;
+  border-radius: 10px;
+  padding: 0.32rem 0.65rem;
+  display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 0.4rem;
-  color: #6b7280;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.14);
 }
 
-.pase-tarjeta-foto-placeholder span {
-  font-size: 0.72rem;
-  font-weight: 700;
-  letter-spacing: 0.05em;
-  text-transform: uppercase;
-  line-height: 1.25;
+.pase-tarjeta-logo {
+  height: 34px;
+  width: auto;
+  max-width: 145px;
+  object-fit: contain;
+  display: block;
 }
 
-.pase-tarjeta-divider {
-  border: none;
-  border-top: 1.8px solid #1f2937;
-  margin: 1.15rem 0;
+/* Bloque principal: Nombre */
+.pase-tarjeta-bloque {
+  margin-bottom: 1.25rem;
 }
 
-.pase-tarjeta-middle {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 1.25rem;
-}
-
-.pase-tarjeta-datos {
-  flex: 1;
-  min-width: 0;
-  display: grid;
-  grid-template-columns: 102px 1fr;
-  row-gap: 0.65rem;
-  column-gap: 0.65rem;
-  align-items: baseline;
-  text-align: left;
-}
-
-.pase-tarjeta-label {
-  font-size: 0.78rem;
-  font-weight: 700;
-  letter-spacing: 0.05em;
-  color: #1f2937;
-  text-transform: uppercase;
-}
-
-.pase-tarjeta-valor {
-  font-size: 0.94rem;
+.pase-tarjeta-etiqueta {
+  display: block;
+  font-size: 0.74rem;
   font-weight: 600;
-  color: #111827;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: rgba(255, 255, 255, 0.72);
+  margin-bottom: 0.22rem;
+}
+
+.pase-tarjeta-etiqueta--normal {
+  text-transform: none;
+  letter-spacing: 0.01em;
+  font-size: 0.82rem;
+}
+
+.pase-tarjeta-nombre {
+  margin: 0;
+  font-size: 1.75rem;
+  font-weight: 700;
+  color: #ffffff;
+  line-height: 1.18;
   word-break: break-word;
 }
 
-.pase-tarjeta-valor--normal {
-  font-weight: 500;
+/* Grilla 2 columnas (Llegada / Vencimiento y Documento / Motivo) */
+.pase-tarjeta-grid-2 {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.9rem;
+  margin-bottom: 1.2rem;
 }
 
-.pase-tarjeta-qr-col {
-  flex-shrink: 0;
+.pase-tarjeta-valor {
+  margin: 0;
+  font-size: 1rem;
+  font-weight: 600;
+  color: #ffffff;
+  line-height: 1.3;
+  word-break: break-word;
+}
+
+.pase-tarjeta-valor--grande {
+  font-size: 1.12rem;
+}
+
+/* Contenedor blanco redondeado con el QR grande centrado */
+.pase-tarjeta-qr-card {
   background-color: #ffffff;
-  padding: 2px;
-  border-radius: 6px;
+  border-radius: 14px;
+  padding: 12px;
+  width: 248px;
+  max-width: 100%;
+  margin: 1.5rem auto 0.95rem;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.16);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
 }
 
 .pase-tarjeta-qr-img {
   display: block;
-  width: 210px;
-  height: 210px;
+  width: 224px;
+  height: 224px;
+  max-width: 100%;
   object-fit: contain;
   image-rendering: pixelated;
 }
@@ -181,62 +186,40 @@
 .pase-tarjeta-footer {
   margin: 0;
   text-align: center;
-  font-style: italic;
-  font-size: 0.9rem;
-  line-height: 1.4;
-  color: #1f2937;
-  padding: 0 0.5rem;
+  font-size: 0.76rem;
+  color: rgba(255, 255, 255, 0.78);
+  line-height: 1.35;
 }
 
 .pase-tarjeta-acciones {
   width: 100%;
-  max-width: 600px;
+  max-width: 420px;
   display: flex;
   flex-wrap: wrap;
   gap: 0.65rem;
   justify-content: center;
 }
 
-@media (max-width: 560px) {
+@media (max-width: 460px) {
   .pase-tarjeta {
-    padding: 1.15rem 1.05rem;
+    padding: 1.25rem 1.25rem 1.45rem;
   }
 
-  .pase-tarjeta-top {
-    gap: 0.75rem;
+  .pase-tarjeta-nombre {
+    font-size: 1.48rem;
   }
 
-  .pase-tarjeta-logo {
-    max-width: 225px;
-    max-height: 84px;
+  .pase-tarjeta-valor {
+    font-size: 0.92rem;
   }
 
-  .pase-tarjeta-titulo {
-    font-size: 1.25rem;
-  }
-
-  .pase-tarjeta-foto-col {
-    width: 112px;
-    height: 140px;
-  }
-
-  .pase-tarjeta-middle {
-    flex-direction: column;
-    align-items: stretch;
-  }
-
-  .pase-tarjeta-qr-col {
-    display: flex;
-    justify-content: center;
+  .pase-tarjeta-qr-card {
+    width: 218px;
+    padding: 10px;
   }
 
   .pase-tarjeta-qr-img {
-    width: 190px;
-    height: 190px;
-  }
-
-  .pase-tarjeta-datos {
-    grid-template-columns: 92px 1fr;
-    column-gap: 0.5rem;
+    width: 198px;
+    height: 198px;
   }
 }

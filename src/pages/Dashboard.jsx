@@ -591,32 +591,6 @@ const Dashboard = () => {
     return '1 hora (Ventana estándar desde el registro)';
   };
 
-  const formatearAccesosVisita = (visita) => {
-    if (!visita) return '0 de 2 accesos (1 ingreso + 1 salida)';
-
-    if (visita.id_qr) {
-      const usados = Number(visita.usos_actuales) || 0;
-      const maximos = Number(visita.max_usos) || 0;
-      const estadoRaw = visita.estado_qr || 'ACTIVO';
-      const estado =
-        estadoRaw === 'REVOCADO' || estadoRaw === 'CANCELADO' ? 'Cancelado' : estadoRaw;
-      if (maximos === 0) {
-        return `Controlado solo por Tiempo de vida (${usados} lecturas registradas) · Estado: ${estado}`;
-      }
-      if (usados === 0) {
-        return `0 de ${maximos} usos configurados (Esperando lectura del QR en cámara UniFi) · Estado: ${estado}`;
-      }
-      return `${usados} de ${maximos} usos configurados · Estado: ${estado}`;
-    }
-
-    const tieneEntrada = Boolean(visita.hora_ingreso);
-    const tieneSalida = Boolean(
-      visita.hora_salida && String(visita.hora_salida).trim() !== ''
-    );
-    const accesosRegistrados = (tieneEntrada ? 1 : 0) + (tieneSalida ? 1 : 0);
-    return `${accesosRegistrados} de 2 accesos (${tieneSalida ? 'Ingreso y salida completados' : '1 ingreso registrado, salida pendiente'})`;
-  };
-
   // Métricas y gráficas para la pestaña "Estadísticas" basadas en la respuesta agregada del servidor
   const {
     totalEntradasPeriodo,
@@ -1132,90 +1106,100 @@ const Dashboard = () => {
                     );
                   })()}
 
-                  <div className="modal-detail-item">
-                    <span className="modal-detail-label">Motivo de la visita</span>
-                    <p className="modal-detail-value">
-                      {visitaDetalleModal.motivo || 'Sin motivo registrado'}
-                    </p>
+                  <div className="modal-detail-grid" style={{ marginTop: '0.75rem' }}>
+                    <div>
+                      <span className="modal-detail-label">Motivo</span>
+                      <p className="modal-detail-value">
+                        {visitaDetalleModal.motivo || 'Sin motivo registrado'}
+                      </p>
+                    </div>
+                    {visitaDetalleModal.rh && (
+                      <div>
+                        <span className="modal-detail-label">Tipo de sangre (RH)</span>
+                        <p className="modal-detail-value">{visitaDetalleModal.rh}</p>
+                      </div>
+                    )}
                   </div>
 
-                  {visitaDetalleModal.rh && (
-                    <div className="modal-detail-item">
-                      <span className="modal-detail-label">Tipo de sangre (RH)</span>
-                      <p className="modal-detail-value">{visitaDetalleModal.rh}</p>
-                    </div>
-                  )}
-
                   <div className="modal-detail-item">
-                    <span className="modal-detail-label">
-                      Historial de Movimientos ({formatearFechaLegible(visitaDetalleModal.fecha_ingreso)})
-                    </span>
-                    <p className="modal-detail-value">
-                      <strong>
-                        {Boolean(visitaDetalleModal.id_qr) &&
+                    {(() => {
+                      const totalEnt =
+                        Boolean(visitaDetalleModal.id_qr) &&
                         Number(visitaDetalleModal.usos_actuales) === 0
                           ? 0
                           : Number(visitaDetalleModal.total_entradas) ||
-                            (visitaDetalleModal.hora_ingreso ? 1 : 0)}{' '}
-                        entrada(s)
-                      </strong>{' '}
-                      ·{' '}
-                      <strong>
-                        {Number(visitaDetalleModal.total_salidas) ||
-                          (visitaDetalleModal.hora_salida ? 1 : 0)}{' '}
-                        salida(s)
-                      </strong>
-                    </p>
-                    {(() => {
+                            (visitaDetalleModal.hora_ingreso ? 1 : 0);
+                      const totalSal =
+                        Number(visitaDetalleModal.total_salidas) ||
+                        (visitaDetalleModal.hora_salida ? 1 : 0);
+
+                      let listaMovs = [];
                       try {
-                        const listaMovs = JSON.parse(
-                          visitaDetalleModal.movimientos_json || '[]'
-                        );
-                        if (Array.isArray(listaMovs) && listaMovs.length > 0) {
-                          return (
-                            <ul
-                              style={{
-                                margin: '0.5rem 0 0 0',
-                                paddingLeft: '1.1rem',
-                                fontSize: '0.84rem',
-                                color: '#4a5568',
-                              }}
-                            >
-                              {listaMovs.map((m, idx) => (
-                                <li key={`${m.tipo}-${m.hora}-${idx}`}>
-                                  <strong>{m.tipo}:</strong>{' '}
-                                  {formatearFechaLegible(visitaDetalleModal.fecha_ingreso)} a las{' '}
-                                  {m.hora}
-                                  {m.puerta ? ` (${m.puerta})` : ''}
-                                  {m.detalle ? ` — ${m.detalle}` : ''}
-                                </li>
-                              ))}
-                            </ul>
-                          );
-                        }
+                        const parsed = JSON.parse(visitaDetalleModal.movimientos_json || '[]');
+                        if (Array.isArray(parsed)) listaMovs = parsed;
                       } catch {
-                        // Sin movimientos JSON
+                        listaMovs = [];
                       }
-                      return null;
+
+                      return (
+                        <>
+                          <div className="movs-header-row">
+                            <span className="modal-detail-label">Entradas y salidas</span>
+                            <span className="movs-resumen">
+                              {totalEnt} {totalEnt === 1 ? 'entrada' : 'entradas'} · {totalSal}{' '}
+                              {totalSal === 1 ? 'salida' : 'salidas'}
+                            </span>
+                          </div>
+                          {listaMovs.length > 0 ? (
+                            <ul className="movs-list">
+                              {listaMovs.map((m, idx) => {
+                                const tipoUpper = String(m.tipo || '').toUpperCase();
+                                const esEntrada = tipoUpper === 'ENTRADA';
+                                const esSalida = tipoUpper === 'SALIDA';
+                                const etiquetaTipo = esEntrada
+                                  ? 'Entrada'
+                                  : esSalida
+                                    ? 'Salida'
+                                    : 'Acceso';
+                                const clasePill = esEntrada
+                                  ? 'movs-pill movs-pill--entrada'
+                                  : esSalida
+                                    ? 'movs-pill movs-pill--salida'
+                                    : 'movs-pill movs-pill--otro';
+                                const horaCorta = String(m.hora || '').slice(0, 5) || m.hora;
+
+                                return (
+                                  <li key={`${m.tipo}-${m.hora}-${idx}`} className="movs-row">
+                                    <div className="movs-left">
+                                      <span className={clasePill}>{etiquetaTipo}</span>
+                                      <span className="movs-hora">{horaCorta}</span>
+                                    </div>
+                                    {m.puerta && (
+                                      <span className="movs-puerta" title={m.puerta}>
+                                        {m.puerta}
+                                      </span>
+                                    )}
+                                  </li>
+                                );
+                              })}
+                            </ul>
+                          ) : (
+                            <p className="modal-detail-value" style={{ color: '#718096' }}>
+                              Sin movimientos registrados aún
+                            </p>
+                          )}
+                        </>
+                      );
                     })()}
                   </div>
 
                   {visitaDetalleModal.rol !== 'Empleado' && Boolean(visitaDetalleModal.id_qr) && (
-                    <>
-                      <div className="modal-detail-item">
-                        <span className="modal-detail-label">Accesos del QR</span>
-                        <p className="modal-detail-value">
-                          {formatearAccesosVisita(visitaDetalleModal)}
-                        </p>
-                      </div>
-
-                      <div className="modal-detail-item">
-                        <span className="modal-detail-label">Tiempo de vida del QR</span>
-                        <p className="modal-detail-value">
-                          {formatearTiempoVidaVisita(visitaDetalleModal)}
-                        </p>
-                      </div>
-                    </>
+                    <div className="modal-detail-item">
+                      <span className="modal-detail-label">Vigencia del QR</span>
+                      <p className="modal-detail-value">
+                        {formatearTiempoVidaVisita(visitaDetalleModal)}
+                      </p>
+                    </div>
                   )}
                 </div>
 

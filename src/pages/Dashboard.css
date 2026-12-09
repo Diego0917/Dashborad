@@ -304,6 +304,93 @@
   border-radius: 9999px;
 }
 
+/* Historial compacto de entradas y salidas en modal */
+.movs-header-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.5rem;
+  margin-bottom: 0.5rem;
+}
+
+.movs-resumen {
+  font-size: 0.8rem;
+  color: #4a5568;
+  font-weight: 600;
+}
+
+.movs-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  max-height: 210px;
+  overflow-y: auto;
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+  background-color: #f8fafc;
+}
+
+.movs-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.45rem 0.75rem;
+  border-bottom: 1px solid #edf2f7;
+  font-size: 0.84rem;
+}
+
+.movs-row:last-child {
+  border-bottom: none;
+}
+
+.movs-left {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+}
+
+.movs-pill {
+  display: inline-block;
+  min-width: 62px;
+  text-align: center;
+  padding: 0.14rem 0.48rem;
+  border-radius: 9999px;
+  font-size: 0.72rem;
+  font-weight: 600;
+}
+
+.movs-pill--entrada {
+  color: #22543d;
+  background-color: #c6f6d5;
+}
+
+.movs-pill--salida {
+  color: #4a5568;
+  background-color: #e2e8f0;
+}
+
+.movs-pill--otro {
+  color: #2b6cb0;
+  background-color: #ebf8ff;
+}
+
+.movs-hora {
+  font-weight: 600;
+  color: #1a202c;
+  font-variant-numeric: tabular-nums;
+}
+
+.movs-puerta {
+  color: #718096;
+  font-size: 0.78rem;
+  text-align: right;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 170px;
+}
+
 .badge-esperando-llegada {
   display: inline-block;
   padding: 0.2rem 0.55rem;

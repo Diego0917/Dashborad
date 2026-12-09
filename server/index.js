@@ -76,12 +76,20 @@ try {
 }
 const EXPIRACION_JWT = process.env.JWT_EXPIRACION || '8h';
 
-const origenesPermitidos = (
-  process.env.ORIGENES_CORS || 'http://localhost:5173,http://127.0.0.1:5173'
-)
-  .split(',')
-  .map((origen) => origen.trim())
-  .filter(Boolean);
+const urlPublicaAppCors = String(process.env.URL_PUBLICA_APP || '')
+  .trim()
+  .replace(/\/$/, '');
+
+const origenesPermitidos = Array.from(
+  new Set(
+    [
+      ...(process.env.ORIGENES_CORS || 'http://localhost:5173,http://127.0.0.1:5173')
+        .split(',')
+        .map((origen) => origen.trim().replace(/\/$/, '')),
+      urlPublicaAppCors,
+    ].filter(Boolean)
+  )
+);
 
 aplicacion.use(
   cors({

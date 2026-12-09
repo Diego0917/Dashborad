@@ -11,7 +11,7 @@ const cargarImagen = (src) =>
     img.src = src;
   });
 
-const dividirLineasCanvas = (ctx, texto, maxAncho) => {
+const dividirLineasCanvas = (ctx, texto, maxAncho, maxLineas = 2) => {
   const palabras = String(texto || '').split(/\s+/).filter(Boolean);
   if (palabras.length === 0) return ['—'];
   const lineas = [];
@@ -26,10 +26,24 @@ const dividirLineasCanvas = (ctx, texto, maxAncho) => {
     }
   }
   lineas.push(actual);
-  return lineas.slice(0, 2);
+  return lineas.slice(0, maxLineas);
 };
 
-const generarPdfDesdeJpegDataUrl = (jpegDataUrl, anchoPx, altoPx, anchoMm = 100, altoMm = 92) => {
+const dibujarRectRedondeado = (ctx, x, y, w, h, r) => {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.lineTo(x + w - r, y);
+  ctx.quadraticCurveTo(x + w, y, x + w, y + r);
+  ctx.lineTo(x + w, y + h - r);
+  ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+  ctx.lineTo(x + r, y + h);
+  ctx.quadraticCurveTo(x, y + h, x, y + h - r);
+  ctx.lineTo(x, y + r);
+  ctx.quadraticCurveTo(x, y, x + r, y);
+  ctx.closePath();
+};
+
+const generarPdfDesdeJpegDataUrl = (jpegDataUrl, anchoPx, altoPx, anchoMm = 80, altoMm = 108) => {
   const base64 = jpegDataUrl.split(',')[1] || '';
   const binStr = atob(base64);
   const jpegBytes = new Uint8Array(binStr.length);
@@ -101,7 +115,6 @@ const TarjetaPaseQr = ({
   anfitrion = 'Lira Seguridad',
   motivo = '',
   rh = '',
-  telefono = '',
   inicioTimestamp = null,
   finTimestamp = null,
   simulado = false,
@@ -109,28 +122,27 @@ const TarjetaPaseQr = ({
 }) => {
   const [descargando, setDescargando] = useState(false);
 
-  const formatearFechaHora = (fechaDate) => {
-    const fecha = fechaDate.toLocaleDateString('es-CO', {
-      day: '2-digit',
-      month: '2-digit',
-      year: 'numeric',
-    });
+  const formatearFechaPase = (fechaDate) => {
+    const mes = fechaDate
+      .toLocaleDateString('es-CO', { month: 'short' })
+      .replace('.', '');
+    const dia = fechaDate.getDate();
     const hora = fechaDate.toLocaleTimeString('es-CO', {
-      hour: '2-digit',
+      hour: 'numeric',
       minute: '2-digit',
-      hour12: false,
+      hour12: true,
     });
-    return `${fecha} · ${hora}`;
+    return `${mes} ${dia}, ${hora}`;
   };
 
   const fechaInicioDate = inicioTimestamp
     ? new Date(Number(inicioTimestamp) * 1000)
     : new Date();
-  const textoGenerado = formatearFechaHora(fechaInicioDate);
+  const textoLlegada = formatearFechaPase(fechaInicioDate);
 
-  const textoVigencia = finTimestamp
-    ? formatearFechaHora(new Date(Number(finTimestamp) * 1000))
-    : '';
+  const textoVencimiento = finTimestamp
+    ? formatearFechaPase(new Date(Number(finTimestamp) * 1000))
+    : '—';
 
   const etiquetaRol =
     String(rol || '').toLowerCase() === 'proveedor' || Number(rol) === 3
@@ -140,7 +152,6 @@ const TarjetaPaseQr = ({
   const textoDocumento = [
     cedula ? `C.C. ${cedula}` : '',
     rh ? `RH ${String(rh).toUpperCase()}` : '',
-    telefono ? telefono : '',
   ]
     .filter(Boolean)
     .join(' · ');
@@ -152,19 +163,16 @@ const TarjetaPaseQr = ({
     if (!qrBase64 || descargando) return;
     setDescargando(true);
     try {
-      const ancho = 1080;
-      const alto = 994;
+      const ancho = 860;
+      const alto = 1380;
       const canvas = document.createElement('canvas');
       canvas.width = ancho;
       canvas.height = alto;
       const ctx = canvas.getContext('2d');
 
-      ctx.fillStyle = '#ffffff';
+      // Fondo azul corporativo estilo pase
+      ctx.fillStyle = '#0057cc';
       ctx.fillRect(0, 0, ancho, alto);
-
-      ctx.strokeStyle = '#d1d5db';
-      ctx.lineWidth = 3;
-      ctx.strokeRect(12, 12, ancho - 24, alto - 24);
 
       const [imgLogo, imgFoto, imgQr] = await Promise.all([
         cargarImagen(logoLiraLargo).catch(() => null),
@@ -172,41 +180,52 @@ const TarjetaPaseQr = ({
         cargarImagen(qrBase64),
       ]);
 
-      // Fila superior izquierda: Logo Lira largo + Título + Fechas
-      const centroIzqX = 375;
+      const padX = 56;
+
+      // Encabezado: Rol a la izquierda | Logo de Lira en la esquina superior derecha
+      ctx.save();
+      dibujarRectRedondeado(ctx, padX, 46, 178, 46, 23);
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.18)';
+      ctx.fill();
+      ctx.restore();
+      ctx.fillStyle = '#ffffff';
+      ctx.textAlign = 'center';
+      ctx.font = '700 21px "Segoe UI", Arial, sans-serif';
+      ctx.fillText(etiquetaRol, padX + 89, 77);
+
+      const badgeW = 264;
+      const badgeH = 74;
+      const badgeX = ancho - padX - badgeW;
+      const badgeY = 34;
       if (imgLogo) {
-        const maxLogoW = 600;
-        const maxLogoH = 185;
+        ctx.save();
+        dibujarRectRedondeado(ctx, badgeX, badgeY, badgeW, badgeH, 16);
+        ctx.fillStyle = '#ffffff';
+        ctx.fill();
+        ctx.restore();
+
+        const maxLogoW = badgeW - 28;
+        const maxLogoH = badgeH - 16;
         const escala = Math.min(maxLogoW / imgLogo.width, maxLogoH / imgLogo.height);
         const wLogo = imgLogo.width * escala;
         const hLogo = imgLogo.height * escala;
-        ctx.drawImage(imgLogo, centroIzqX - wLogo / 2, 32, wLogo, hLogo);
+        ctx.drawImage(
+          imgLogo,
+          badgeX + (badgeW - wLogo) / 2,
+          badgeY + (badgeH - hLogo) / 2,
+          wLogo,
+          hLogo
+        );
       }
 
-      ctx.fillStyle = '#0f172a';
-      ctx.textAlign = 'center';
-      ctx.font = '800 50px "Segoe UI", Arial, sans-serif';
-      ctx.fillText(etiquetaRol, centroIzqX, 276);
-
-      ctx.fillStyle = '#1f2937';
-      ctx.font = '600 24px "Segoe UI", Arial, sans-serif';
-      ctx.fillText(`Generado: ${textoGenerado}`, centroIzqX, 320);
-
-      if (textoVigencia) {
-        ctx.fillStyle = '#4b5563';
-        ctx.font = '600 24px "Segoe UI", Arial, sans-serif';
-        ctx.fillText(`Válido hasta: ${textoVigencia}`, centroIzqX, 356);
-      }
-
-      // Fila superior derecha: Marco de Foto Kiosko
-      const fotoW = 268;
-      const fotoH = 328;
-      const fotoX = ancho - fotoW - 56;
-      const fotoY = 44;
+      // Marco de Foto grande y centrado arriba del Nombre
+      const fotoW = 250;
+      const fotoH = 296;
+      const fotoX = (ancho - fotoW) / 2;
+      const fotoY = 132;
       if (imgFoto) {
         ctx.save();
-        ctx.beginPath();
-        ctx.rect(fotoX, fotoY, fotoW, fotoH);
+        dibujarRectRedondeado(ctx, fotoX, fotoY, fotoW, fotoH, 24);
         ctx.clip();
         const escalaFoto = Math.max(fotoW / imgFoto.width, fotoH / imgFoto.height);
         const wDib = imgFoto.width * escalaFoto;
@@ -219,100 +238,124 @@ const TarjetaPaseQr = ({
           hDib
         );
         ctx.restore();
-        ctx.strokeStyle = '#cbd5e1';
-        ctx.lineWidth = 3;
-        ctx.strokeRect(fotoX, fotoY, fotoW, fotoH);
-      } else {
-        ctx.fillStyle = '#f9fafb';
-        ctx.fillRect(fotoX, fotoY, fotoW, fotoH);
         ctx.save();
+        dibujarRectRedondeado(ctx, fotoX, fotoY, fotoW, fotoH, 24);
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.9)';
+        ctx.lineWidth = 4;
+        ctx.stroke();
+        ctx.restore();
+      } else {
+        ctx.save();
+        dibujarRectRedondeado(ctx, fotoX, fotoY, fotoW, fotoH, 24);
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.13)';
+        ctx.fill();
         ctx.setLineDash([12, 8]);
-        ctx.strokeStyle = '#9ca3af';
-        ctx.lineWidth = 3;
-        ctx.strokeRect(fotoX, fotoY, fotoW, fotoH);
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.62)';
+        ctx.lineWidth = 3.5;
+        ctx.stroke();
         ctx.restore();
 
         const cxFoto = fotoX + fotoW / 2;
-        ctx.fillStyle = '#cbd5e1';
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.74)';
         ctx.beginPath();
-        ctx.arc(cxFoto, fotoY + 124, 42, 0, Math.PI * 2);
+        ctx.arc(cxFoto, fotoY + 86, 34, 0, Math.PI * 2);
         ctx.fill();
         ctx.beginPath();
-        ctx.arc(cxFoto, fotoY + 236, 68, Math.PI, 0, false);
+        ctx.arc(cxFoto, fotoY + 176, 54, Math.PI, 0, false);
         ctx.fill();
 
-        ctx.fillStyle = '#6b7280';
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.92)';
         ctx.textAlign = 'center';
-        ctx.font = '700 23px "Segoe UI", Arial, sans-serif';
-        ctx.fillText('FOTO KIOSKO', cxFoto, fotoY + 292);
+        ctx.font = '600 18px "Segoe UI", Arial, sans-serif';
+        ctx.fillText('La foto se tomará', cxFoto, fotoY + 236);
+        ctx.fillText('al llegar al', cxFoto, fotoY + 260);
+        ctx.fillText('establecimiento', cxFoto, fotoY + 284);
       }
 
-      // Primera línea divisoria
-      ctx.strokeStyle = '#1f2937';
-      ctx.lineWidth = 3;
-      ctx.beginPath();
-      ctx.moveTo(52, 412);
-      ctx.lineTo(ancho - 52, 412);
-      ctx.stroke();
+      // Bloque Nombre (debajo de la foto)
+      ctx.textAlign = 'left';
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.74)';
+      ctx.font = '600 24px "Segoe UI", Arial, sans-serif';
+      ctx.fillText('Nombre', padX, 474);
 
-      // Fila media: Información a la izquierda | Código QR a la derecha
-      const tamQr = 380;
-      const qrX = ancho - tamQr - 46;
-      const qrY = 446;
+      ctx.fillStyle = '#ffffff';
+      ctx.font = '700 50px "Segoe UI", Arial, sans-serif';
+      const lineasNombre = dividirLineasCanvas(ctx, nombreCompleto || 'Invitado', ancho - padX * 2, 2);
+      lineasNombre.forEach((linea, idx) => {
+        ctx.fillText(linea, padX, 534 + idx * 58);
+      });
+
+      const yFechas = lineasNombre.length > 1 ? 644 : 604;
+      const col2X = ancho / 2 + 12;
+
+      // Fila de fechas: LLEGADA A | VENCIMIENTO
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.72)';
+      ctx.font = '600 21px "Segoe UI", Arial, sans-serif';
+      ctx.fillText('LLEGADA A', padX, yFechas);
+      ctx.fillText('VENCIMIENTO', col2X, yFechas);
+
+      ctx.fillStyle = '#ffffff';
+      ctx.font = '600 31px "Segoe UI", Arial, sans-serif';
+      ctx.fillText(textoLlegada, padX, yFechas + 42);
+      ctx.fillText(textoVencimiento, col2X, yFechas + 42);
+
+      // Fila: PERSONA / ÁREA A VISITAR
+      const yDestino = yFechas + 104;
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.72)';
+      ctx.font = '600 21px "Segoe UI", Arial, sans-serif';
+      ctx.fillText('PERSONA / ÁREA A VISITAR', padX, yDestino);
+
+      ctx.fillStyle = '#ffffff';
+      ctx.font = '600 32px "Segoe UI", Arial, sans-serif';
+      const lineasDestino = dividirLineasCanvas(ctx, destinoTexto, ancho - padX * 2, 1);
+      ctx.fillText(lineasDestino[0], padX, yDestino + 42);
+
+      // Fila: DOCUMENTO | MOTIVO
+      const yExtra = yDestino + 96;
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.72)';
+      ctx.font = '600 20px "Segoe UI", Arial, sans-serif';
+      ctx.fillText('DOCUMENTO', padX, yExtra);
+      ctx.fillText('MOTIVO', col2X, yExtra);
+
+      ctx.fillStyle = '#ffffff';
+      ctx.font = '600 25px "Segoe UI", Arial, sans-serif';
+      ctx.fillText(textoDocumento || '—', padX, yExtra + 36);
+      const lineasMotivo = dividirLineasCanvas(ctx, motivoTexto, ancho - col2X - padX, 1);
+      ctx.fillText(lineasMotivo[0], col2X, yExtra + 36);
+
+      // Contenedor blanco redondeado con el código QR grande y centrado
+      const qrBoxTam = 456;
+      const qrBoxX = (ancho - qrBoxTam) / 2;
+      const qrBoxY = yExtra + 70;
+      ctx.save();
+      dibujarRectRedondeado(ctx, qrBoxX, qrBoxY, qrBoxTam, qrBoxTam, 28);
+      ctx.fillStyle = '#ffffff';
+      ctx.fill();
+      ctx.restore();
+
+      const tamQr = 420;
       ctx.imageSmoothingEnabled = false;
-      ctx.drawImage(imgQr, qrX, qrY, tamQr, tamQr);
+      ctx.drawImage(
+        imgQr,
+        qrBoxX + (qrBoxTam - tamQr) / 2,
+        qrBoxY + (qrBoxTam - tamQr) / 2,
+        tamQr,
+        tamQr
+      );
       ctx.imageSmoothingEnabled = true;
 
-      const filas = [
-        { label: 'PARA', valor: destinoTexto.toUpperCase(), bold: true },
-        { label: etiquetaRol, valor: String(nombreCompleto || '—').toUpperCase(), bold: true },
-        { label: 'DOCUMENTO', valor: textoDocumento || '—', bold: true },
-        { label: 'MOTIVO', valor: motivoTexto, bold: false },
-      ];
-
-      ctx.textAlign = 'left';
-      let yActual = 500;
-      const xLabel = 56;
-      const xValor = 248;
-      const maxAnchoValor = qrX - xValor - 26;
-
-      for (const fila of filas) {
-        ctx.fillStyle = '#1f2937';
-        ctx.font = '700 22px "Segoe UI", Arial, sans-serif';
-        ctx.fillText(fila.label, xLabel, yActual);
-
-        ctx.fillStyle = '#111827';
-        ctx.font = fila.bold
-          ? '700 25px "Segoe UI", Arial, sans-serif'
-          : '500 25px "Segoe UI", Arial, sans-serif';
-        const lineas = dividirLineasCanvas(ctx, fila.valor, maxAnchoValor);
-        lineas.forEach((linea, idx) => {
-          ctx.fillText(linea, xValor, yActual + idx * 32);
-        });
-        yActual += lineas.length > 1 ? 84 : 62;
-      }
-
-      // Segunda línea divisoria
-      const yLinea2 = 866;
-      ctx.strokeStyle = '#1f2937';
-      ctx.lineWidth = 3;
-      ctx.beginPath();
-      ctx.moveTo(52, yLinea2);
-      ctx.lineTo(ancho - 52, yLinea2);
-      ctx.stroke();
-
-      // Pie de página
+      // Pie discreto con horario hábil
       ctx.textAlign = 'center';
-      ctx.fillStyle = '#1f2937';
-      ctx.font = 'italic 600 22px "Segoe UI", Arial, sans-serif';
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.8)';
+      ctx.font = '500 22px "Segoe UI", Arial, sans-serif';
       ctx.fillText(
-        'Pase personal e intransferible. Horario hábil: 07:00–12:00 y 14:00–17:00.',
+        'Horario hábil: 07:00–12:00 y 14:00–17:00',
         ancho / 2,
-        yLinea2 + 62
+        alto - 28
       );
 
       const jpegDataUrl = canvas.toDataURL('image/jpeg', 0.96);
-      const blobPdf = generarPdfDesdeJpegDataUrl(jpegDataUrl, ancho, alto, 100, 92);
+      const blobPdf = generarPdfDesdeJpegDataUrl(jpegDataUrl, ancho, alto, 80, 128);
       const urlPdf = URL.createObjectURL(blobPdf);
       const enlace = document.createElement('a');
       enlace.href = urlPdf;
@@ -331,18 +374,19 @@ const TarjetaPaseQr = ({
   return (
     <div className="pase-tarjeta-wrapper">
       <div className="pase-tarjeta">
-        <div className="pase-tarjeta-top">
-          <div className="pase-tarjeta-brand">
+        {/* Encabezado: Rol a la izquierda | Logo de la empresa en la esquina superior derecha */}
+        <div className="pase-tarjeta-header">
+          <span className="pase-tarjeta-rol-pill">{etiquetaRol}</span>
+          <div className="pase-tarjeta-logo-badge">
             <img src={logoLiraLargo} alt="Lira Seguridad" className="pase-tarjeta-logo" />
-            <h3 className="pase-tarjeta-titulo">{etiquetaRol}</h3>
-            <p className="pase-tarjeta-fecha">Generado: {textoGenerado}</p>
-            {textoVigencia && (
-              <p className="pase-tarjeta-vigencia">Válido hasta: {textoVigencia}</p>
-            )}
           </div>
+        </div>
 
+        {/* Marco de Foto grande y centrado arriba del Nombre */}
+        <div className="pase-tarjeta-foto-row">
           <div
-            className={`pase-tarjeta-foto-col${fotoBase64 ? ' pase-tarjeta-foto-col--cargada' : ''}`}
+            className={`pase-tarjeta-foto-box${fotoBase64 ? ' pase-tarjeta-foto-box--cargada' : ''}`}
+            aria-label="Espacio para foto del visitante"
           >
             {fotoBase64 ? (
               <img
@@ -351,16 +395,13 @@ const TarjetaPaseQr = ({
                 className="pase-tarjeta-foto-img"
               />
             ) : (
-              <div
-                className="pase-tarjeta-foto-placeholder"
-                aria-label="Espacio para foto del kiosko"
-              >
+              <>
                 <svg
-                  width="44"
-                  height="44"
+                  width="48"
+                  height="48"
                   viewBox="0 0 24 24"
                   fill="none"
-                  stroke="#9ca3af"
+                  stroke="rgba(255, 255, 255, 0.8)"
                   strokeWidth="1.6"
                   strokeLinecap="round"
                   strokeLinejoin="round"
@@ -369,45 +410,57 @@ const TarjetaPaseQr = ({
                   <circle cx="12" cy="8" r="4" />
                   <path d="M4 20c0-3.5 3.6-6 8-6s8 2.5 8 6" />
                 </svg>
-                <span>Foto Kiosko</span>
-              </div>
+                <span className="pase-tarjeta-foto-label">
+                  La foto se tomará al llegar al establecimiento
+                </span>
+              </>
             )}
           </div>
         </div>
 
-        <hr className="pase-tarjeta-divider" />
-
-        <div className="pase-tarjeta-middle">
-          <div className="pase-tarjeta-datos">
-            <span className="pase-tarjeta-label">PARA</span>
-            <span className="pase-tarjeta-valor">{destinoTexto.toUpperCase()}</span>
-
-            <span className="pase-tarjeta-label">{etiquetaRol}</span>
-            <span className="pase-tarjeta-valor">{String(nombreCompleto || '—').toUpperCase()}</span>
-
-            <span className="pase-tarjeta-label">DOCUMENTO</span>
-            <span className="pase-tarjeta-valor">{textoDocumento || '—'}</span>
-
-            <span className="pase-tarjeta-label">MOTIVO</span>
-            <span className="pase-tarjeta-valor pase-tarjeta-valor--normal">{motivoTexto}</span>
-          </div>
-
-          {qrBase64 && (
-            <div className="pase-tarjeta-qr-col">
-              <img
-                src={qrBase64}
-                alt={`Código QR de ${nombreCompleto}`}
-                className={`pase-tarjeta-qr-img${simulado ? ' pase-tarjeta-qr-img--simulado' : ''}`}
-              />
-            </div>
-          )}
+        <div className="pase-tarjeta-bloque">
+          <span className="pase-tarjeta-etiqueta pase-tarjeta-etiqueta--normal">Nombre</span>
+          <h3 className="pase-tarjeta-nombre">{nombreCompleto || 'Invitado'}</h3>
         </div>
 
-        <hr className="pase-tarjeta-divider" />
+        <div className="pase-tarjeta-grid-2">
+          <div>
+            <span className="pase-tarjeta-etiqueta">LLEGADA A</span>
+            <p className="pase-tarjeta-valor">{textoLlegada}</p>
+          </div>
+          <div>
+            <span className="pase-tarjeta-etiqueta">VENCIMIENTO</span>
+            <p className="pase-tarjeta-valor">{textoVencimiento}</p>
+          </div>
+        </div>
 
-        <p className="pase-tarjeta-footer">
-          Pase personal e intransferible. Horario hábil: 07:00–12:00 y 14:00–17:00.
-        </p>
+        <div className="pase-tarjeta-bloque">
+          <span className="pase-tarjeta-etiqueta">PERSONA / ÁREA A VISITAR</span>
+          <p className="pase-tarjeta-valor pase-tarjeta-valor--grande">{destinoTexto}</p>
+        </div>
+
+        <div className="pase-tarjeta-grid-2">
+          <div>
+            <span className="pase-tarjeta-etiqueta">DOCUMENTO</span>
+            <p className="pase-tarjeta-valor">{textoDocumento || '—'}</p>
+          </div>
+          <div>
+            <span className="pase-tarjeta-etiqueta">MOTIVO</span>
+            <p className="pase-tarjeta-valor">{motivoTexto}</p>
+          </div>
+        </div>
+
+        {qrBase64 && (
+          <div className="pase-tarjeta-qr-card">
+            <img
+              src={qrBase64}
+              alt={`Código QR de ${nombreCompleto}`}
+              className={`pase-tarjeta-qr-img${simulado ? ' pase-tarjeta-qr-img--simulado' : ''}`}
+            />
+          </div>
+        )}
+
+        <p className="pase-tarjeta-footer">Horario hábil: 07:00–12:00 y 14:00–17:00</p>
       </div>
 
       {mostrarDescarga && qrBase64 && !simulado && (
